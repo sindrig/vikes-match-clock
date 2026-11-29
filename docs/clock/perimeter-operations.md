@@ -107,3 +107,25 @@ localhost ports 3000 and 8000. Other local ports (such as 4500) are not
 in the committed allowlist. This is a separately authorized bucket operation,
 not frontend setup. Inspect the actual [CORS config](../../scripts/storage-cors.json)
 and [operator helper](../../scripts/set-storage-cors.sh) before changing anything.
+
+## Compare saved Storage release records
+
+From the repository root, compare two previously saved Firebase Rules v1 JSON
+responses with the policy at a validated commit:
+
+```sh
+python3 scripts/verify_storage_release.py \
+  --target staging --checkout /path/to/validated/checkout \
+  --revision "$VALIDATED_COMMIT_SHA" \
+  --release /path/to/bucket-release.json --ruleset /path/to/named-ruleset.json
+```
+
+Use `staging` or `prod`. Supply the bucket-specific `Release` returned by
+`projects.releases.get` and the `Ruleset` returned by `projects.rulesets.get`
+for that release's `rulesetName`. Keep the capture times and provenance with
+the records. The checkout's `HEAD` must match the full validated commit SHA.
+
+`saved-records-match` means the release names the selected bucket, points to
+the supplied ruleset, and its single `storage.rules` file matches the committed
+policy byte for byte. The verifier runs offline. It does not establish whether
+the records are authentic or whether that policy is currently enforced.

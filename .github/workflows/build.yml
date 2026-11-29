@@ -62,6 +62,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test offline Storage release verifier
+        working-directory: scripts
+        run: timeout --signal=KILL 90s python -m unittest -v test_verify_storage_release
+
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
 
