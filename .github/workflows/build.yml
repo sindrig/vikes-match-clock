@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   build-clock:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v2
 
@@ -65,6 +66,12 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
 
+      - name: Test frontend inventory and served-byte comparisons offline
+        working-directory: scripts
+        run: |
+          timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
+
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
 
@@ -85,6 +92,11 @@ jobs:
       - name: Build
         working-directory: ./clock
         run: pnpm build
+
+      - name: Record frontend manifests from the built files
+        run: |
+          timeout --signal=KILL 90s python scripts/inventory_frontend_release.py --build clock/build
+          timeout --signal=KILL 90s python scripts/verify_frontend_release.py manifest --build clock/build --environment staging --source "$GITHUB_SHA"
 
       - name: Run unit tests with coverage
         working-directory: ./clock
