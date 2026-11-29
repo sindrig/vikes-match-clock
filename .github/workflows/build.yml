@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   build-clock:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v2
 
@@ -73,6 +74,9 @@ jobs:
 
       - name: Run Python tests
         run: cd clock-api/v3 && python -m pytest tests/ -v
+
+      - name: Report Lambda runtime source manifest for tested revision
+        run: timeout --signal=KILL 90s python clock-api/v3/runtime-source-manifest.py "$GITHUB_SHA"
 
       - name: Lint
         working-directory: ./clock
