@@ -28,24 +28,28 @@ function callableContext(callableResponse: ReturnType<typeof response>) {
 }
 
 describe("emulator readiness", () => {
-  it.each([
+  const probeFailures = [
     [0, "9000/locations.json", 503],
     [1, "9099/emulator/v1/projects/vikes-match-clock-test/config", 503],
     [2, "9199/v0/b/vikes-match-clock-test.appspot.com/o", 302],
     [3, "5001/vikes-match-clock-test/us-central1/listUsers", 404],
     [3, "5001/vikes-match-clock-test/us-central1/listUsers", 200],
-  ] as const)("fails at probe %i (%s, HTTP %i)", async (index, path, status) => {
-    const context = requestContext();
-    for (let i = 0; i < index; i++) {
-      context.fetch.mockResolvedValueOnce(response());
-    }
-    context.fetch.mockResolvedValueOnce(response(status));
+  ] as const;
+  it.each(probeFailures)(
+    "fails at probe %i (%s, HTTP %i)",
+    async (index, path, status) => {
+      const context = requestContext();
+      for (let i = 0; i < index; i++) {
+        context.fetch.mockResolvedValueOnce(response());
+      }
+      context.fetch.mockResolvedValueOnce(response(status));
 
-    await expect(checkEmulatorReadiness(context)).rejects.toThrow(
-      `127.0.0.1:${path} returned HTTP ${status}`,
-    );
-    expect(context.fetch).toHaveBeenCalledTimes(index + 1);
-  });
+      await expect(checkEmulatorReadiness(context)).rejects.toThrow(
+        `127.0.0.1:${path} returned HTTP ${status}`,
+      );
+      expect(context.fetch).toHaveBeenCalledTimes(index + 1);
+    },
+  );
 
   it("uses bounded local probes and calls listUsers without auth", async () => {
     const context = callableContext(
