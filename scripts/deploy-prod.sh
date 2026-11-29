@@ -8,6 +8,7 @@
 #   - Terraform installed
 #   - pnpm installed
 #   - Firebase CLI installed and logged in (`firebase login`)
+#   - Linux with Python 3.10+ for local release inventory and GNU timeout
 #
 # Usage:
 #   ./scripts/deploy-prod.sh            # full deploy from master
@@ -46,6 +47,8 @@ command -v aws       >/dev/null 2>&1 || die "aws CLI not found"
 command -v terraform >/dev/null 2>&1 || die "terraform not found"
 command -v pnpm      >/dev/null 2>&1 || die "pnpm not found"
 command -v firebase  >/dev/null 2>&1 || die "firebase CLI not found"
+command -v python3   >/dev/null 2>&1 || die "python3 not found (3.10+ required)"
+command -v timeout   >/dev/null 2>&1 || die "GNU timeout not found"
 
 if [[ "$SKIP_CHECKS" == false ]]; then
   CURRENT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
@@ -77,6 +80,12 @@ fi
 
 log "Build complete: $BUILD_DIR"
 
+source "$REPO_ROOT/scripts/frontend-root-publication.sh"
+
+log "Checking the production root build inventory..."
+RELEASE_FILES="$(root_release_files "$REPO_ROOT/scripts" "$BUILD_DIR")" \
+  || die "Could not admit the production build for publication"
+
 # ── Terraform outputs ─────────────────────────────────────────────────
 
 log "Fetching infrastructure details from Terraform..."
@@ -94,12 +103,10 @@ log "CloudFront dist: $CF_DISTRIBUTION_ID"
 
 # ── Deploy to S3 ──────────────────────────────────────────────────────
 
-log "Syncing build to s3://$FRONTEND_BUCKET ..."
-aws s3 sync "$BUILD_DIR" "s3://$FRONTEND_BUCKET" \
-  --delete \
-  --region eu-west-1
+log "Uploading admitted release files to s3://$FRONTEND_BUCKET ..."
+upload_root_release "$BUILD_DIR" "$FRONTEND_BUCKET" "$RELEASE_FILES"
 
-log "S3 sync complete"
+log "S3 upload complete"
 
 # ── CloudFront invalidation ──────────────────────────────────────────
 
@@ -111,10 +118,15 @@ INVALIDATION_ID="$(aws cloudfront create-invalidation \
   --output text)"
 
 log "Invalidation created: $INVALIDATION_ID"
+log "Waiting up to 12 minutes for CloudFront invalidation to complete..."
+timeout --kill-after=5s 12m aws cloudfront wait invalidation-completed \
+  --distribution-id "$CF_DISTRIBUTION_ID" \
+  --id "$INVALIDATION_ID"
+log "Invalidation complete"
 
 # ── Refresh stadium screens ──────────────────────────────────────────
 
-log "Refreshing stadium screens..."
+log "Requesting stadium screen refresh..."
 REFRESH_TOKEN="$(uuidgen 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())')"
 
 for prefix in "${STADIUM_PREFIXES[@]}"; do
@@ -124,10 +136,9 @@ for prefix in "${STADIUM_PREFIXES[@]}"; do
   echo -n "."
 done
 echo ""
-log "All screens refreshed"
+log "Refresh tokens written for all venues"
 
 # ── Done ──────────────────────────────────────────────────────────────
 
 log "Production deploy complete!"
 log "  URL: https://klukka.irdn.is"
-log "  CloudFront invalidation may take a few minutes to propagate."

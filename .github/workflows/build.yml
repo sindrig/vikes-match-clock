@@ -72,6 +72,10 @@ jobs:
           timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
           timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
 
+      - name: Test manual root publication with local command stubs
+        working-directory: scripts
+        run: timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
+
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
 
