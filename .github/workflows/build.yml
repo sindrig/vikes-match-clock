@@ -13,9 +13,36 @@ permissions:
 
 jobs:
   build-clock:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Report advisory change scope for this revision
+        env:
+          PYTHONPATH: .github/scripts
+        run: |
+          test -z "$(git status --porcelain)"
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from gateway_scope import classify
+          from kiosk_scope_adapter import classify_kiosk_checkout
+
+          event = os.environ['GITHUB_EVENT_NAME']
+          path = Path(os.environ['GITHUB_EVENT_PATH'])
+          sha = os.environ['GITHUB_SHA']
+          gateway, reason = classify(event, path, sha)
+          kiosk = classify_kiosk_checkout(event, path, sha, checkout=Path.cwd())
+          print(f'{sha}: gateway={gateway} ({reason}); kiosk={kiosk.scope}')
+          PY
+
+      - name: Test gateway and kiosk change scope
+        working-directory: .github/scripts
+        run: timeout --signal=KILL 90s python3 -B -m unittest -v test_gateway_scope test_kiosk_scope test_kiosk_scope_adapter
 
       - name: Install Node.js
         uses: actions/setup-node@v3
