@@ -13,14 +13,41 @@ permissions:
 
 jobs:
   build-clock:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v2
+        with:
+          persist-credentials: false
 
       - name: Install Node.js
         uses: actions/setup-node@v3
         with:
           node-version: 22
+
+      - name: Install frozen gateway dependencies
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test "$(node -p 'require("./package.json").packageManager')" = 'pnpm@12.16.1'
+          test "$(corepack pnpm --version)" = '12.16.1'
+          corepack pnpm install --frozen-lockfile
+
+      - name: Run gateway tests with loopback only
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test -n "$(find tests -type f -name '*.test.js' -print -quit)"
+          sudo -- /usr/bin/unshare --net -- /bin/bash -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
+              /usr/bin/env -i HOME="$3" PATH="$4" COREPACK_HOME="$5" \
+              COREPACK_ENABLE_NETWORK=0 CI=true "$6" pnpm test
+          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$COREPACK_HOME" "$(command -v corepack)"
 
       - uses: pnpm/action-setup@v4
         name: Install pnpm
