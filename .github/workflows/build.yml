@@ -47,6 +47,9 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    outputs:
+      coverage_id: ${{ steps.upload.outputs.artifact-id }}
+      coverage_sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,10 +59,51 @@ jobs:
         working-directory: ./clock
         run: pnpm test:coverage
 
+      - name: Record coverage report digest
+        id: digest
+        run: |
+          file=clock/coverage/cobertura-coverage.xml
+          test -s "$file"
+          echo "sha256=$(sha256sum "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload coverage report
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: clock/coverage/cobertura-coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  report-coverage:
+    needs: unit-coverage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate coverage identity
+        env:
+          COVERAGE_ID: ${{ needs.unit-coverage.outputs.coverage_id }}
+        run: '[[ "$COVERAGE_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.unit-coverage.outputs.coverage_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/clock-coverage
+      - name: Verify coverage report bytes
+        env:
+          EXPECTED: ${{ needs.unit-coverage.outputs.coverage_sha256 }}
+        run: |
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "$RUNNER_TEMP/clock-coverage/cobertura-coverage.xml" | sha256sum --check
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: ./clock/coverage/cobertura-coverage.xml
+          files: ${{ runner.temp }}/clock-coverage/cobertura-coverage.xml
+          disable_search: true
           flags: unittests
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
