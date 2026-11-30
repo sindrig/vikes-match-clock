@@ -22,16 +22,29 @@ for (const lane of Object.keys(success())) {
     for (const result of ["failure", "cancelled", "skipped", ""]) {
       const needs = success();
       needs[lane].result = result;
-      assert.throws(() => validatedBuild(needs, sha), { message: `Required lane did not succeed: ${lane}` });
+      assert.throws(() => validatedBuild(needs, sha), {
+        message: `Required validation did not succeed: ${lane}=${result || "unknown"}`,
+      });
     }
     const needs = success();
     delete needs[lane];
-    assert.throws(() => validatedBuild(needs, sha), { message: `Required lane did not succeed: ${lane}` });
+    assert.throws(() => validatedBuild(needs, sha), {
+      message: `Required validation did not succeed: ${lane}=missing`,
+    });
   });
 }
 
 test("rejects an unrecognized dependency", () => {
   assert.throws(() => validatedBuild({ ...success(), extra: { result: "success" } }, sha), /Unexpected validation lane/);
+});
+
+test("reports the failed API check as well as its skipped downstream build", () => {
+  const needs = success();
+  needs["api-contract"].result = "failure";
+  needs["static-build"] = { result: "skipped", outputs: {} };
+  assert.throws(() => validatedBuild(needs, sha), {
+    message: "Required validation did not succeed: static-build=skipped, api-contract=failure",
+  });
 });
 
 test("rejects an invalid ID or revision even when every job succeeded", () => {

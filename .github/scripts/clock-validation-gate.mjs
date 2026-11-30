@@ -8,10 +8,18 @@ const lanes = [
 ];
 
 export function validatedBuild(needs, testedSha) {
+  const problems = [];
   for (const lane of lanes) {
-    if (!Object.hasOwn(needs, lane) || needs[lane]?.result !== "success") {
-      throw new Error(`Required lane did not succeed: ${lane}`);
+    const result = Object.hasOwn(needs, lane) ? needs[lane]?.result : undefined;
+    if (result !== "success") {
+      const status = ["failure", "cancelled", "skipped"].includes(result)
+        ? result
+        : result === undefined ? "missing" : "unknown";
+      problems.push(`${lane}=${status}`);
     }
+  }
+  if (problems.length) {
+    throw new Error(`Required validation did not succeed: ${problems.join(", ")}`);
   }
   if (Object.keys(needs).length !== lanes.length) {
     throw new Error("Unexpected validation lane");
