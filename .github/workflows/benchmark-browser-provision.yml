@@ -3,6 +3,10 @@ name: Benchmark Clock browser provisioning
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      diagnose_session:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,9 +24,10 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: [ubuntu-install, playwright-image]
+        variant: ${{ fromJSON(inputs.diagnose_session && '["ubuntu-install"]' || '["ubuntu-install","playwright-image"]') }}
     env:
       BENCHMARK_VARIANT: ${{ matrix.variant }}
+      DIAGNOSE_SESSION: ${{ inputs.diagnose_session && 'true' || 'false' }}
       # linux/amd64 manifest for the v1.57.0-noble tag.
       BENCHMARK_IMAGE: mcr.microsoft.com/playwright@sha256:8fb7af3bb488c51364d6554876a8eddf377736608327dbdf4177b4901faf7bc9
     steps:
@@ -55,13 +60,14 @@ jobs:
         run: bash scripts/benchmark-browser-provision.sh first
 
       - name: Warm provisioning repeat
+        if: ${{ !inputs.diagnose_session }}
         run: bash scripts/benchmark-browser-provision.sh warm
 
       - name: Save bounded benchmark evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: browser-benchmark-${{ github.run_attempt }}-${{ matrix.variant }}
+          name: browser-${{ inputs.diagnose_session && 'diagnostic' || 'benchmark' }}-${{ github.run_attempt }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/clock-browser-benchmark/evidence/*.json
           if-no-files-found: error
           retention-days: 7
@@ -69,7 +75,7 @@ jobs:
   compare:
     name: Compare browser benchmark pair
     needs: measure
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.diagnose_session }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

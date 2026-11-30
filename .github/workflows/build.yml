@@ -237,6 +237,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/benchmark-browser-provision.yml
+    with:
+      diagnose_session: true
 
   deploy-prod:
     runs-on: ubuntu-latest
