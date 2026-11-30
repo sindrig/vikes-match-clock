@@ -71,6 +71,7 @@ jobs:
         run: |
           python -m pip install PyYAML==6.0.3
           python -m unittest discover -s scripts -p test_firebase_workflows.py -v
+          python -m unittest discover -s scripts -p test_release_outcome.py -v
 
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
@@ -375,9 +376,15 @@ jobs:
     steps:
       - uses: actions/checkout@v2
 
-      - name: Set error color
-        if: needs.build-clock.result != 'success'
-        run: echo "SLACK_COLOR=#FF0000" >> $GITHUB_ENV
+      - name: Summarize selected release and validation outcomes
+        id: outcome
+        env:
+          RELEASE_TARGET: >-
+            ${{ github.ref == 'refs/heads/master' && 'Production' ||
+                (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')) && 'Staging' ||
+                'validation-only' }}
+          RELEASE_RESULTS: ${{ toJSON(needs) }}
+        run: python3 -IB scripts/release_outcome.py
 
       - name: Slack Notification
         uses: rtCamp/action-slack-notify@v2
@@ -386,4 +393,6 @@ jobs:
           SLACK_USERNAME: Vikes matchclock
           SLACK_ICON_EMOJI: ":vikes:"
           SLACK_TITLE: Vikes github actions run
+          SLACK_COLOR: ${{ steps.outcome.outputs.color }}
+          SLACK_MESSAGE: ${{ steps.outcome.outputs.message }}
           SLACK_FOOTER: "Eurovikes"
