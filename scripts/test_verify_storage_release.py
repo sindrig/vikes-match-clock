@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -204,6 +205,55 @@ class StorageReleaseTest(unittest.TestCase):
         self.git("commit", "--quiet", "--allow-empty", "-m", "Other revision")
         with self.assertRaisesRegex(ValueError, "validated commit"):
             self.verify()
+
+    def test_cli_compares_synthetic_snapshots_with_repository_commit(self):
+        script = Path(storage.__file__).resolve()
+        root = script.parents[1]
+        revision = subprocess.check_output(
+            ["git", "-C", root, "rev-parse", "HEAD"], text=True
+        ).strip()
+        policy = subprocess.check_output(
+            ["git", "-C", root, "show", f"{revision}:storage.rules"]
+        )
+        self.file["content"] = policy.decode("utf-8")
+        self.save()
+        command = [
+            sys.executable,
+            "-IB",
+            script,
+            "--target",
+            "staging",
+            "--checkout",
+            root,
+            "--revision",
+            revision,
+            "--release",
+            self.release_path,
+            "--ruleset",
+            self.ruleset_path,
+        ]
+        result = subprocess.run(
+            command, cwd=self.checkout, capture_output=True, check=True
+        )
+        self.assertEqual(result.stderr, b"")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["status"], "saved-records-match")
+        self.assertEqual(report["revision"], revision)
+        self.assertEqual(report["release"], STAGING_RELEASE)
+        self.assertEqual(report["ruleset"], self.release["rulesetName"])
+        for field, data in (
+            ("storageRulesSha256", policy),
+            ("releaseSnapshotSha256", self.release_path.read_bytes()),
+            ("rulesetSnapshotSha256", self.ruleset_path.read_bytes()),
+        ):
+            self.assertEqual(report[field], hashlib.sha256(data).hexdigest())
+
+        rejected = subprocess.run(
+            [*command, "--unexpected"], cwd=self.checkout, capture_output=True
+        )
+        self.assertEqual(rejected.returncode, 2)
+        self.assertEqual(rejected.stdout, b"")
+        self.assertIn(b"unrecognized arguments: --unexpected", rejected.stderr)
 
     def test_failure_output_omits_source(self):
         self.file["content"] = "synthetic confidential marker"
