@@ -243,6 +243,13 @@ jobs:
           path: clock/build/
           retention-days: 1
 
+  browser-provision-trial:
+    if: github.event_name == 'pull_request' && github.event.pull_request.number == 308 && github.event.action == 'synchronize'
+    needs: build-clock
+    permissions:
+      contents: read
+    uses: ./.github/workflows/benchmark-browser-provision.yml
+
   deploy-prod:
     runs-on: ubuntu-latest
     needs: [build-clock]
