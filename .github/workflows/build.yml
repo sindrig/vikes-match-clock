@@ -76,6 +76,11 @@ jobs:
         working-directory: scripts
         run: timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
 
+      - name: Check root publication preserves destination-only objects
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s scripts -p test_root_upload_policy.py -v
+
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
 
@@ -271,12 +276,12 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Production
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
@@ -345,12 +350,12 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Staging
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
