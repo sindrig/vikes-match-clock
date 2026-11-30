@@ -1,0 +1,32 @@
+name: Benchmark kiosk Rust test profiles
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        profile: [dev, release]
+    uses: ./.github/workflows/kiosk-profile-benchmark-job.yml
+    with:
+      profile: ${{ matrix.profile }}
+      cache-mode: cold
+
+  warm:
+    needs: cold
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        profile: [dev, release]
+    uses: ./.github/workflows/kiosk-profile-benchmark-job.yml
+    with:
+      profile: ${{ matrix.profile }}
+      cache-mode: warm

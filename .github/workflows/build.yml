@@ -13,7 +13,8 @@ permissions:
 
 jobs:
   build-clock:
-    runs-on: ubuntu-latest
+    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v2
 
@@ -185,6 +186,15 @@ jobs:
           name: clock-build
           path: clock/build/
           retention-days: 1
+
+  kiosk-profile-trial:
+    needs: build-clock
+    if: >-
+      github.event_name == 'pull_request' && github.head_ref == 'audit/262-kiosk-profile-trial' &&
+      github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft
+    permissions:
+      contents: read
+    uses: ./.github/workflows/kiosk-profile-benchmark.yml
 
   deploy-prod:
     runs-on: ubuntu-latest
