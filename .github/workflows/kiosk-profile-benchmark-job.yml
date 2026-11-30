@@ -129,6 +129,11 @@ jobs:
             cargoConfigSha256 = (Get-FileHash kiosk/.cargo/config.toml).Hash
           }
           $inputs | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/build-inputs.json"
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-before-tests.txt"
+            throw "Tracked files differ before testing."
+          }
           Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors |
             ConvertTo-Json | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cpu.json"
           "Compiler-unit attribution incomplete pending review of Cargo/Tauri traces." |
@@ -196,11 +201,17 @@ jobs:
 
       - name: Record Rust test outcomes
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $lines = (Select-String -LiteralPath "$env:BENCH_EVIDENCE/rust-tests.log" -Pattern '^\s*test (?:.+ \.\.\. (?:ok|FAILED|ignored)(?:,.*)?|result: .+)$').Line
           if (-not ($lines -match '^\s*test .+ \.\.\. ok$')) {
             throw "No individual passing Rust test outcomes were captured."
           }
           $lines | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/rust-test-outcomes.txt"
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-after-tests.txt"
+            throw "Tracked files differ after testing, before packaging."
+          }
 
       - name: Build Tauri installers
         working-directory: kiosk
@@ -239,7 +250,10 @@ jobs:
             }
           }
           $outputs | ConvertTo-Json | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/outputs.json"
-          if (git status --porcelain --untracked-files=no) {
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-after-packaging.txt"
+            git diff --numstat HEAD -- | Tee-Object -FilePath "$env:BENCH_EVIDENCE/changed-line-counts.txt"
             throw "Benchmark modified tracked source."
           }
 
