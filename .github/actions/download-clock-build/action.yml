@@ -1,0 +1,60 @@
+name: Download Clock build
+description: Retrieve and verify the gated Clock build from the current run
+inputs:
+  artifact_id:
+    required: true
+    description: Immutable Clock build artifact ID from build-clock
+  revision:
+    required: true
+    description: Checkout revision from build-clock
+  inventory_sha256:
+    required: true
+    description: Clock release-tree inventory SHA-256 from build-clock
+runs:
+  using: composite
+  steps:
+    - name: Validate build identity
+      shell: bash
+      env:
+        BUILD_ARTIFACT_ID: ${{ inputs.artifact_id }}
+        EXPECTED_REVISION: ${{ inputs.revision }}
+        EXPECTED_INVENTORY_SHA256: ${{ inputs.inventory_sha256 }}
+      run: |
+        if [[ ! "$BUILD_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+          echo "Expected one immutable Clock build artifact ID" >&2
+          exit 1
+        fi
+        if [[ ! "$EXPECTED_REVISION" =~ ^[a-f0-9]{40}$ ||
+              "$EXPECTED_REVISION" != "$GITHUB_SHA" ||
+              "$EXPECTED_REVISION" != "$(git rev-parse HEAD)" ]]; then
+          echo "Clock build revision must match this run and checkout" >&2
+          exit 1
+        fi
+        if [[ ! "$EXPECTED_INVENTORY_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+          echo "Expected a lowercase Clock build inventory SHA-256" >&2
+          exit 1
+        fi
+        if [[ -e build || -L build ]]; then
+          echo "Clock build download requires a clean destination" >&2
+          exit 1
+        fi
+
+    - name: Download build artifact
+      uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ inputs.artifact_id }}
+        merge-multiple: true
+        path: ./build
+
+    - name: Set up Python 3.12 for the build inventory
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Verify downloaded build inventory
+      shell: bash
+      env:
+        EXPECTED_INVENTORY_SHA256: ${{ inputs.inventory_sha256 }}
+      run: |
+        python -B scripts/clock_build_inventory.py --build ./build \
+          --expect-sha256="$EXPECTED_INVENTORY_SHA256"
