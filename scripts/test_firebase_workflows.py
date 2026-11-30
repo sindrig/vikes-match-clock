@@ -15,6 +15,25 @@ def steps(workflow, job):
 
 
 class FirebaseWorkflowTest(unittest.TestCase):
+    def test_staging_jobs_and_notice_share_one_routing_condition(self):
+        doc = yaml.load(
+            (WORKFLOWS / 'build.yml').read_text(), Loader=yaml.BaseLoader
+        )
+        jobs = doc['jobs']
+        frontend = ' '.join(jobs['deploy-staging']['if'].split())
+        functions = ' '.join(jobs['deploy-functions-staging']['if'].split())
+        self.assertEqual(frontend, functions)
+        self.assertIn('github.event.pull_request.labels.*.name', frontend)
+        self.assertIn('github.event.label.name', frontend)
+        [notice] = [
+            step for step in jobs['notify']['steps']
+            if step.get('id') == 'outcome'
+        ]
+        selector = ' '.join(notice['env']['RELEASE_TARGET'].split())
+        self.assertIn(
+            f"({frontend}) && 'Staging' || 'validation-only'", selector
+        )
+
     def setup_step(self, items, version):
         [setup] = [
             s for s in items

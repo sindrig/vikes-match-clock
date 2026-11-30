@@ -275,7 +275,8 @@ jobs:
       cancel-in-progress: false
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     permissions:
       id-token: write
       contents: read
@@ -357,7 +358,8 @@ jobs:
   deploy-functions-staging:
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-staging
@@ -381,7 +383,9 @@ jobs:
         env:
           RELEASE_TARGET: >-
             ${{ github.ref == 'refs/heads/master' && 'Production' ||
-                (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')) && 'Staging' ||
+                (github.event_name == 'pull_request' &&
+                 contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+                 (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')) && 'Staging' ||
                 'validation-only' }}
           RELEASE_RESULTS: ${{ toJSON(needs) }}
         run: python3 -IB scripts/release_outcome.py
