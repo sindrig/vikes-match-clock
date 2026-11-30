@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Clock API v3",
+    "title": "Clock API v3 (CI stale-export negative control)",
     "version": "0.1.0"
   },
   "paths": {
