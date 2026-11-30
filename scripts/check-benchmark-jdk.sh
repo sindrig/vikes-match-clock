@@ -9,7 +9,8 @@ grep -E '^(IMPLEMENTOR|JAVA_VERSION|JAVA_RUNTIME_VERSION|FULL_VERSION)=' "$JAVA_
 settings=$("$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1)
 runtime=$(awk '$1 == "java.runtime.version" && $2 == "=" {print $3}' <<< "$settings")
 printf 'Observed java.runtime.version: <%s>\n' "$runtime"
-[[ "$runtime" =~ ^21\.0\.13\+2([-+].+)?$ ]] || {
-  echo 'Expected Temurin runtime build 21.0.13+2' >&2
+# setup-java labels this four-component release as 21.0.13+2 in its cache.
+[[ "$runtime" == '21.0.13.1+2-LTS' ]] || {
+  echo 'Expected Temurin runtime build 21.0.13.1+2-LTS' >&2
   exit 1
 }
