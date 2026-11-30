@@ -283,6 +283,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
+      inventory_sha256: ${{ steps.inventory.outputs.digest }}
       revision: ${{ steps.tested-checkout.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
@@ -306,6 +307,12 @@ jobs:
           test "$revision" = "$GITHUB_SHA"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
+      - name: Record the build tree digest
+        id: inventory
+        run: |
+          digest=$(python3 -B scripts/clock_build_inventory.py --build clock/build --print-sha256)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Upload build artifact
         id: upload-clock
         uses: actions/upload-artifact@v4
@@ -324,6 +331,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.gate.outputs.artifact_id }}
       artifact_digest: ${{ steps.gate.outputs.artifact_digest }}
+      inventory_sha256: ${{ steps.gate.outputs.inventory_sha256 }}
       revision: ${{ steps.gate.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
@@ -341,6 +349,9 @@ jobs:
           const {artifact_id, revision} = validatedBuild(needs, process.env.GITHUB_SHA);
           const digest = needs['static-build'].outputs.artifact_digest;
           if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new Error('Missing build ZIP digest');
+          const tree = needs['static-build'].outputs.inventory_sha256;
+          if (typeof tree !== 'string' || !/^[0-9a-f]{64}$/.test(tree)) throw new Error('Missing build tree digest');
+          appendFileSync(process.env.GITHUB_OUTPUT, `inventory_sha256=${tree}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `artifact_id=${artifact_id}\nrevision=${revision}\nartifact_digest=${digest}\n`);
           JS
 
@@ -351,6 +362,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     steps:
       - name: Verify build outputs on a fresh runner
         env:
@@ -374,6 +386,17 @@ jobs:
           printf '%s  %s\n' "$ZIP_DIGEST" "$RUNNER_TEMP/clock-build.zip" | sha256sum --check
           printf 'Verified run=%s revision=%s artifact=%s zip_sha256=%s\n' "$GITHUB_RUN_ID" "$REVISION" "$ARTIFACT_ID" "$ZIP_DIGEST"
 
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - name: Exercise the release preflight on the gated artifact
+        uses: ./.github/actions/download-clock-build
+        with: &clock_artifact
+          artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+          revision: ${{ needs.build-clock.outputs.revision }}
+          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
+
   deploy-prod:
     runs-on: ubuntu-latest
     needs: [build-clock, deploy-functions]
@@ -384,13 +407,12 @@ jobs:
     env:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -458,13 +480,12 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -529,6 +550,9 @@ jobs:
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-firebase
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
@@ -540,6 +564,9 @@ jobs:
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-staging
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
