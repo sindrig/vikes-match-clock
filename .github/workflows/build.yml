@@ -47,12 +47,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@v4
+        id: clock-store
         name: Setup pnpm cache
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
           key: clock-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-cache.outputs.NODE_VERSION }}-${{ steps.pnpm-cache.outputs.PNPM_VERSION }}-${{ hashFiles('clock/pnpm-lock.yaml') }}
 
       - uses: actions/cache@v4
+        id: emulator-cache
         name: Cache Firebase emulator binaries
         with:
           path: ~/.cache/firebase/emulators
@@ -60,7 +62,22 @@ jobs:
 
       - name: Install dependencies
         working-directory: ./clock
-        run: pnpm install --frozen-lockfile
+        env:
+          CHECK_WARM_STORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 304 && steps.clock-store.outputs.cache-hit == 'true' }}
+        run: |
+          if [[ "$CHECK_WARM_STORE" == true ]]; then
+            echo 'Checking frozen installation using only the restored Clock store'
+            pnpm install --frozen-lockfile --offline
+          else
+            pnpm install --frozen-lockfile
+          fi
+          git diff --exit-code HEAD -- package.json pnpm-lock.yaml
+
+      - name: Record dependency cache outcomes
+        env:
+          CLOCK_HIT: ${{ steps.clock-store.outputs.cache-hit }}
+          EMULATOR_HIT: ${{ steps.emulator-cache.outputs.cache-hit }}
+        run: printf 'Clock store exact hit=%s; emulator binaries exact hit=%s\n' "${CLOCK_HIT:-false}" "${EMULATOR_HIT:-false}"
 
       - name: Install Playwright browsers
         working-directory: ./clock
