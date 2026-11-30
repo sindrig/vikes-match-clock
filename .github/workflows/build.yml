@@ -12,15 +12,14 @@ permissions:
   contents: read
 
 jobs:
-  build-clock:
-    outputs:
-      artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
-      artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
-      revision: ${{ steps.tested-checkout.outputs.revision }}
-    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+  api-contract:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Node.js
         uses: actions/setup-node@v3
@@ -29,41 +28,6 @@ jobs:
 
       - name: Validate aggregate decisions with fixture job results
         run: node --test .github/scripts/clock-validation-gate.test.mjs
-
-      - uses: pnpm/action-setup@v4
-        name: Install pnpm
-        id: pnpm-install
-        with:
-          version: 10
-          run_install: false
-
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        shell: bash
-        run: |
-          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
-
-      - uses: actions/cache@v3
-        name: Setup pnpm cache
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-${{ runner.os }}-
-
-      - uses: actions/cache@v3
-        name: Cache Firebase emulator binaries
-        with:
-          path: ~/.cache/firebase/emulators
-          key: firebase-emulators-${{ runner.os }}
-
-      - name: Install dependencies
-        working-directory: ./clock
-        run: pnpm i
-
-      - name: Install Playwright browsers
-        working-directory: ./clock
-        run: pnpm exec playwright install --with-deps chromium
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -76,24 +40,18 @@ jobs:
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
 
-      - name: Generate TypeScript client
-        run: make generate-ts-client
-
       - name: Run Python tests
         run: cd clock-api/v3 && python -m pytest tests/ -v
 
-      - name: Lint
-        working-directory: ./clock
-        run: pnpm lint
-
-      - name: Format
-        working-directory: ./clock
-        run: pnpm format-check
-
-      - name: Build
-        working-directory: ./clock
-        run: pnpm build
-
+  unit-coverage:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
       - name: Run unit tests with coverage
         working-directory: ./clock
         run: pnpm test:coverage
@@ -106,6 +64,27 @@ jobs:
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  browser-rules:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      FIREBASE_CLI_VERSION: "15.34.2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
+      - uses: actions/cache@v4
+        name: Cache Firebase emulator binaries
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ runner.arch }}-${{ env.FIREBASE_CLI_VERSION }}
+
+      - name: Install Playwright browsers
+        working-directory: ./clock
+        run: pnpm exec playwright install --with-deps chromium
+
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -113,7 +92,7 @@ jobs:
           java-version: "21"
 
       - name: Install Firebase CLI
-        run: npm install -g firebase-tools
+        run: npm install -g "firebase-tools@$FIREBASE_CLI_VERSION"
 
       - name: Build Cloud Functions
         working-directory: ./functions
@@ -163,7 +142,6 @@ jobs:
         timeout-minutes: 10
         env:
           VITE_USE_EMULATOR: "true"
-          TEST_CREDENTIALS: ${{ secrets.TEST_CREDENTIALS }}
 
       - name: Stop Vite dev server
         if: always()
@@ -187,6 +165,31 @@ jobs:
         if: failure()
         run: cat /tmp/emulator.log || true
 
+  # Keep the build artifact private to the producer until every check passes.
+  static-build:
+    needs: [api-contract, unit-coverage, browser-rules]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
+      revision: ${{ steps.tested-checkout.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
+      - name: Lint
+        working-directory: ./clock
+        run: pnpm lint
+      - name: Format
+        working-directory: ./clock
+        run: pnpm format-check
+      - name: Build
+        working-directory: ./clock
+        run: pnpm build
+
       - name: Record tested checkout
         id: tested-checkout
         run: |
@@ -201,6 +204,36 @@ jobs:
           name: clock-build
           path: clock/build/
           retention-days: 1
+
+  build-clock:
+    name: build-clock
+    needs: [static-build, unit-coverage, api-contract, browser-rules]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.gate.outputs.artifact_id }}
+      artifact_digest: ${{ steps.gate.outputs.artifact_digest }}
+      revision: ${{ steps.gate.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require successful lanes and the tested producer revision
+        id: gate
+        env:
+          VALIDATION_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { validatedBuild } from './.github/scripts/clock-validation-gate.mjs';
+          const needs = JSON.parse(process.env.VALIDATION_RESULTS);
+          const {artifact_id, revision} = validatedBuild(needs, process.env.GITHUB_SHA);
+          const digest = needs['static-build'].outputs.artifact_digest;
+          if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new Error('Missing build ZIP digest');
+          appendFileSync(process.env.GITHUB_OUTPUT, `artifact_id=${artifact_id}\nrevision=${revision}\nartifact_digest=${digest}\n`);
+          JS
 
   verify-clock-handoff:
     if: ${{ always() && github.event_name == 'pull_request' }}
@@ -234,7 +267,7 @@ jobs:
 
   deploy-prod:
     runs-on: ubuntu-latest
-    needs: [build-clock]
+    needs: [build-clock, deploy-functions]
     concurrency:
       group: deploy-prod
       cancel-in-progress: false
@@ -304,7 +337,7 @@ jobs:
 
   deploy-staging:
     runs-on: ubuntu-latest
-    needs: [build-clock]
+    needs: [build-clock, deploy-functions-staging]
     concurrency:
       group: deploy-staging
       cancel-in-progress: false
@@ -382,6 +415,7 @@ jobs:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-functions:
+    needs: build-clock
     if: github.ref == 'refs/heads/master'
     uses: ./.github/workflows/deploy-functions.yml
     with:
@@ -390,6 +424,7 @@ jobs:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-functions-staging:
+    needs: build-clock
     if: |
       github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
