@@ -1,0 +1,2 @@
+# Tauri writes this manifest with LF, including on Windows.
+kiosk/src-tauri/Cargo.toml text eol=lf

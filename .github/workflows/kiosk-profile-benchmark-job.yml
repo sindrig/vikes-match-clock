@@ -250,6 +250,13 @@ jobs:
             }
           }
           $outputs | ConvertTo-Json | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/outputs.json"
+          $manifest = 'kiosk/src-tauri/Cargo.toml'
+          $expected = git rev-parse "HEAD:$manifest"
+          $actual = git hash-object --no-filters -- $manifest
+          "expected=$expected; actual=$actual" | Tee-Object -FilePath "$env:BENCH_EVIDENCE/manifest-blob.txt"
+          if ($actual -cne $expected) {
+            throw "Packaged Cargo manifest bytes do not match the tested revision."
+          }
           $tracked = @(git status --porcelain=v1 --untracked-files=no)
           if ($tracked.Count) {
             $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-after-packaging.txt"
