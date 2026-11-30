@@ -1,0 +1,94 @@
+name: Benchmark Clock browser provisioning
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  measure:
+    name: Browser benchmark (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        variant: [ubuntu-install, playwright-image]
+    env:
+      BENCHMARK_VARIANT: ${{ matrix.variant }}
+      # linux/amd64 manifest for the v1.57.0-noble tag.
+      BENCHMARK_IMAGE: mcr.microsoft.com/playwright@sha256:8fb7af3bb488c51364d6554876a8eddf377736608327dbdf4177b4901faf7bc9
+    steps:
+      - name: Start first-pass clock
+        run: |
+          VIKES_BENCH_HOST_DIR="$RUNNER_TEMP/clock-browser-benchmark"
+          mkdir -m 700 "$VIKES_BENCH_HOST_DIR"
+          mkdir "$VIKES_BENCH_HOST_DIR/evidence"
+          read -r uptime _ < /proc/uptime
+          printf '%s\n' "$uptime" > "$VIKES_BENCH_HOST_DIR/start"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21.0.13+9"
+          overwrite-settings: false
+
+      - name: First pass through browser, emulator rules and E2E
+        run: bash scripts/benchmark-browser-provision.sh first
+
+      - name: Warm provisioning repeat
+        run: bash scripts/benchmark-browser-provision.sh warm
+
+      - name: Save bounded benchmark evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-benchmark-${{ github.run_attempt }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/clock-browser-benchmark/evidence/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare browser benchmark pair
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.4"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-benchmark-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/browser-benchmark-pair
+
+      - name: Check provenance, compare outcomes and report timings
+        if: ${{ !cancelled() }}
+        env:
+          BENCHMARK_MATRIX_RESULT: ${{ needs.measure.result }}
+          BENCHMARK_PAIR_DIR: ${{ runner.temp }}/browser-benchmark-pair
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/benchmark-browser-evidence.mjs compare "$BENCHMARK_PAIR_DIR" |
+            tee -a "$GITHUB_STEP_SUMMARY"
