@@ -18,6 +18,18 @@ jobs:
     steps:
       - uses: actions/checkout@v2
 
+      - name: Resolve JDK for the provisioning trial
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 308
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21.0.13+2"
+          overwrite-settings: false
+
+      - name: Verify benchmark JDK before building the trial revision
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 308
+        run: bash scripts/check-benchmark-jdk.sh
+
       - name: Install Node.js
         uses: actions/setup-node@v3
         with:

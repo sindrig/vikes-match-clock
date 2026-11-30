@@ -49,10 +49,7 @@ jobs:
           overwrite-settings: false
 
       - name: Confirm the benchmark JDK build
-        run: |
-          version=$("$JAVA_HOME/bin/java" -XshowSettings:properties -version 2>&1)
-          [[ "$version" =~ java\.runtime\.version[[:space:]]*=[[:space:]]*21\.0\.13\+2([[:space:]-]|$) ]]
-          "$JAVA_HOME/bin/java" -version
+        run: bash scripts/check-benchmark-jdk.sh
 
       - name: First pass through browser, emulator rules and E2E
         run: bash scripts/benchmark-browser-provision.sh first
