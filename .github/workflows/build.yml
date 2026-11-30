@@ -135,11 +135,17 @@ jobs:
           wait_port 9099 "Auth emulator"
           wait_port 9199 "Storage emulator"
 
-      - name: Run Firebase Realtime Database rules tests
+      - name: Run Firebase rules tests and record case evidence
         working-directory: ./functions
         env:
           RUN_RULES_TESTS: "true"
-        run: npm exec vitest run src/__tests__/audit-rules.test.ts src/__tests__/perimeter-overlay-rules.test.ts src/__tests__/scorer-storage-rules.test.ts
+          VIKES_BENCH_DIR: ${{ runner.temp }}/browser-benchmark
+        run: |
+          mkdir -p "$VIKES_BENCH_DIR/evidence"
+          npm exec -- vitest run --maxWorkers=1 --no-file-parallelism \
+            --reporter=default --reporter="$GITHUB_WORKSPACE/scripts/benchmark-browser-vitest-reporter.mjs" \
+            src/__tests__/{audit-rules,perimeter-overlay-rules,scorer-storage-rules,storage-rules}.test.ts
+          test -s "$VIKES_BENCH_DIR/evidence/rules.json"
 
       - name: Start Vite dev server
         working-directory: ./clock
@@ -155,11 +161,21 @@ jobs:
 
       - name: Run e2e tests
         working-directory: ./clock
-        run: pnpm e2e --reporter=list
+        run: |
+          pnpm e2e --reporter="list,$GITHUB_WORKSPACE/scripts/benchmark-browser-playwright-reporter.mjs"
+          test -s "$VIKES_BENCH_DIR/evidence/playwright.json"
         timeout-minutes: 10
         env:
+          VIKES_BENCH_DIR: ${{ runner.temp }}/browser-benchmark
           VITE_USE_EMULATOR: "true"
-          TEST_CREDENTIALS: ${{ secrets.TEST_CREDENTIALS }}
+
+      - name: Upload browser benchmark case evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-case-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/browser-benchmark/evidence/*.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Stop Vite dev server
         if: always()
