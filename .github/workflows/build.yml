@@ -73,6 +73,19 @@ jobs:
         working-directory: ./clock
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Compare blank-page connectivity events on host and loopback only
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 308
+        working-directory: ./clock
+        run: |
+          echo 'Hosted runner network:'
+          timeout 30s /usr/bin/env -i HOME="$HOME" PATH="$PATH" "$(command -v node)" tests/browser-network-transition.mjs
+          echo 'Same runner and browser, loopback only:'
+          timeout 30s sudo -- unshare --net -- bash -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
+              /usr/bin/env -i HOME="$3" PATH="$4" "$5" tests/browser-network-transition.mjs
+          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$(command -v node)"
+
       - name: Record Chromium font and WebGL evidence
         working-directory: ./clock
         env:
@@ -229,16 +242,6 @@ jobs:
           name: clock-build
           path: clock/build/
           retention-days: 1
-
-  # Exercise the benchmark on its validation PR after the required build.
-  browser-provision-trial:
-    if: github.event_name == 'pull_request' && github.event.pull_request.number == 308 && github.event.action == 'synchronize'
-    needs: build-clock
-    permissions:
-      contents: read
-    uses: ./.github/workflows/benchmark-browser-provision.yml
-    with:
-      diagnose_session: true
 
   deploy-prod:
     runs-on: ubuntu-latest
