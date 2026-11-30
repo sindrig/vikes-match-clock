@@ -214,9 +214,69 @@ jobs:
         if: failure()
         run: cat /tmp/emulator.log || true
 
+  gateway-tests:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      decision: ${{ steps.scope.outputs.decision }}
+      revision: ${{ steps.scope.outputs.revision }}
+      outcome: ${{ steps.result.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify gateway inputs
+        id: scope
+        run: |
+          test -z "$(git status --porcelain)"
+          python3 -B .github/scripts/gateway_scope.py
+      - name: Test gateway change scope
+        working-directory: .github/scripts
+        run: python3 -B -m unittest -v test_gateway_scope
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.decision == 'run'
+        with:
+          node-version: '^22.12.0'
+      - name: Run selected gateway suite
+        id: tests
+        if: steps.scope.outputs.decision == 'run'
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test "$(node -p 'require("./package.json").packageManager')" = 'pnpm@12.16.1'
+          test "$(corepack pnpm --version)" = '12.16.1'
+          corepack pnpm install --frozen-lockfile
+          test -n "$(find tests -type f -name '*.test.js' -print -quit)"
+          sudo -- /usr/bin/unshare --net -- /bin/bash -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
+              /usr/bin/env -i HOME="$3" PATH="$4" COREPACK_HOME="$5" COREPACK_ENABLE_NETWORK=0 CI=true "$6" pnpm test
+          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$COREPACK_HOME" "$(command -v corepack)"
+      - name: Record gateway outcome
+        id: result
+        env:
+          DECISION: ${{ steps.scope.outputs.decision }}
+          REASON: ${{ steps.scope.outputs.reason }}
+          REVISION: ${{ steps.scope.outputs.revision }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          test -n "$REASON"
+          test "$REVISION" = "$GITHUB_SHA"
+          case "$DECISION:$TEST_RESULT" in
+            run:success) outcome=passed ;;
+            skip:skipped) outcome=not-applicable ;;
+            *) exit 1 ;;
+          esac
+          echo "Gateway: $DECISION / $outcome for $REVISION ($REASON)"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+
   # Keep the build artifact private to the producer until every check passes.
   static-build:
-    needs: [api-contract, unit-coverage, browser-rules]
+    needs: [api-contract, unit-coverage, browser-rules, gateway-tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -256,7 +316,7 @@ jobs:
 
   build-clock:
     name: build-clock
-    needs: [static-build, unit-coverage, api-contract, browser-rules]
+    needs: [static-build, unit-coverage, api-contract, browser-rules, gateway-tests]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:

@@ -9,6 +9,7 @@ function success() {
     "unit-coverage": { result: "success" },
     "api-contract": { result: "success" },
     "browser-rules": { result: "success" },
+    "gateway-tests": { result: "success", outputs: { decision: "run", outcome: "passed", revision: sha } },
   };
 }
 
@@ -33,7 +34,7 @@ test("rejects an unrecognized dependency", () => {
   assert.throws(() => validatedBuild({ ...success(), extra: { result: "success" } }, sha), /Unexpected validation lane/);
 });
 
-test("rejects an invalid ID or revision even when all four jobs succeeded", () => {
+test("rejects an invalid ID or revision even when every job succeeded", () => {
   for (const artifact_id of [undefined, 123, "", "0", "01", "clock-build"]) {
     const needs = success();
     needs["static-build"].outputs.artifact_id = artifact_id;
@@ -43,4 +44,17 @@ test("rejects an invalid ID or revision even when all four jobs succeeded", () =
   const needs = success();
   needs["static-build"].outputs.revision = "abc";
   assert.throws(() => validatedBuild(needs, "abc"), /revision/);
+});
+
+test("gateway exemption requires a matching skip, outcome and revision", () => {
+  const needs = success();
+  const gateway = needs["gateway-tests"].outputs;
+  gateway.decision = "skip";
+  assert.throws(() => validatedBuild(needs, sha), /Gateway receipt/);
+  gateway.outcome = "not-applicable";
+  assert.equal(validatedBuild(needs, sha).revision, sha);
+  gateway.revision = "2".repeat(40);
+  assert.throws(() => validatedBuild(needs, sha), /Gateway receipt/);
+  delete needs["gateway-tests"].outputs;
+  assert.throws(() => validatedBuild(needs, sha), /Gateway receipt/);
 });
