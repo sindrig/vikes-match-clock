@@ -13,6 +13,10 @@ permissions:
 
 jobs:
   build-clock:
+    outputs:
+      artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
+      revision: ${{ steps.tested-checkout.outputs.revision }}
     # The locked Playwright version supports Noble but not Ubuntu 26.04.
     runs-on: ubuntu-24.04
     steps:
@@ -183,12 +187,50 @@ jobs:
         if: failure()
         run: cat /tmp/emulator.log || true
 
+      - name: Record tested checkout
+        id: tested-checkout
+        run: |
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
       - name: Upload build artifact
+        id: upload-clock
         uses: actions/upload-artifact@v4
         with:
           name: clock-build
           path: clock/build/
           retention-days: 1
+
+  verify-clock-handoff:
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: build-clock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Verify build outputs on a fresh runner
+        env:
+          BUILD_RESULT: ${{ needs.build-clock.result }}
+          REVISION: ${{ needs.build-clock.outputs.revision }}
+          ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+          ZIP_DIGEST: ${{ needs.build-clock.outputs.artifact_digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$BUILD_RESULT" = success
+          test "$REVISION" = "$GITHUB_SHA"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ZIP_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          resource="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          gh api "$resource" | jq -e '
+            (.id | tostring) == env.ARTIFACT_ID and
+            (.workflow_run.id | tostring) == env.GITHUB_RUN_ID and
+            .name == "clock-build" and .expired == false and
+            .digest == ("sha256:" + env.ZIP_DIGEST)' >/dev/null
+          gh api "$resource/zip" > "$RUNNER_TEMP/clock-build.zip"
+          printf '%s  %s\n' "$ZIP_DIGEST" "$RUNNER_TEMP/clock-build.zip" | sha256sum --check
+          printf 'Verified run=%s revision=%s artifact=%s zip_sha256=%s\n' "$GITHUB_RUN_ID" "$REVISION" "$ARTIFACT_ID" "$ZIP_DIGEST"
 
   deploy-prod:
     runs-on: ubuntu-latest
