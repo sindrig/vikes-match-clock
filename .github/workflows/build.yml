@@ -61,6 +61,18 @@ jobs:
         working-directory: ./clock
         run: pnpm exec playwright install --with-deps chromium
 
+      - name: Record Chromium font and WebGL evidence
+        working-directory: ./clock
+        env:
+          VIKES_BENCH_DIR: ${{ runner.temp }}/browser-benchmark
+        run: |
+          mkdir -p "$VIKES_BENCH_DIR/evidence"
+          timeout --signal=KILL 90s node --input-type=module - <<'JS'
+          import { chromium } from "@playwright/test";
+          import { probeBrowser } from "../scripts/benchmark-browser-render-probe.mjs";
+          await probeBrowser(chromium);
+          JS
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
