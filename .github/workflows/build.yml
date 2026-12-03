@@ -13,6 +13,9 @@ permissions:
 
 jobs:
   build-clock:
+    permissions:
+      contents: read
+      actions: read
     outputs:
       artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
       inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
