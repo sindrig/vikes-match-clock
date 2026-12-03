@@ -1,23 +1,24 @@
 import { useEffect, useRef } from "react";
 import {
-  ref,
-  push,
-  set,
-  update,
   onDisconnect,
   onValue,
+  push,
+  ref,
   serverTimestamp,
+  set,
+  update,
   type DatabaseReference,
 } from "firebase/database";
 import { database } from "../firebase";
+import { SCREEN_HEARTBEAT_INTERVAL_MS } from "../lib/screenPresence";
 
 const ERROR_MESSAGE_LIMIT = 300;
-const HEARTBEAT_INTERVAL_MS = 60_000;
 
 /**
  * Diagnostics the screen reports alongside its presence record: the label the
  * admin sees, the physical resolution, and the current renderer error
- * (null = healthy). Written on every connect and merged on every change.
+ * (null = healthy). Identity is written on connect; error changes are merged
+ * into that connection's record.
  */
 export interface ScreenPresenceDiagnostics {
   error: string | null;
@@ -25,123 +26,156 @@ export interface ScreenPresenceDiagnostics {
   resolution: string;
 }
 
-const truncateError = (message: string): string =>
-  message.length <= ERROR_MESSAGE_LIMIT
-    ? message
-    : message.slice(0, ERROR_MESSAGE_LIMIT);
-
-const buildDiagnosticsPayload = (
-  diagnostics: ScreenPresenceDiagnostics | undefined,
-): Record<string, unknown> => {
-  if (!diagnostics) return {};
-  const payload: Record<string, unknown> = {};
-  if (diagnostics.label) payload.label = diagnostics.label;
-  if (diagnostics.resolution) payload.resolution = diagnostics.resolution;
-  if (diagnostics.error) {
-    payload.error = truncateError(diagnostics.error);
-    payload.errorAt = serverTimestamp();
-  }
-  return payload;
-};
+interface ConnectionAttempt {
+  target: DatabaseReference;
+  submitted: boolean;
+  busy: boolean;
+  heartbeatDue: boolean;
+  error: string | null;
+}
 
 /**
  * Reports this screen's presence to Firebase at `presence/{listenPrefix}/{connectionId}`.
  *
- * Uses Firebase's `.info/connected` to detect connection state and
- * `onDisconnect().remove()` to auto-cleanup on disconnect (clean or dirty).
- * Optional diagnostics (label/resolution/error) are written with the initial
- * presence payload and merged into the live record whenever they change, so
- * the controller can display per-screen renderer errors without a separate
- * writable path for unauthenticated displays.
- *
- * A `lastHeartbeat` server timestamp is refreshed once per minute while
- * connected so the controller can flag a screen whose browser is wedged
- * (presence still connected but the tab is no longer responsive).
- *
- * Should only be used by unauthenticated screen instances (not controllers).
+ * Each transport connection owns a new key. Never let a retired attempt
+ * publish to it, and queue deletion of any previously submitted write.
  */
 export default function useScreenPresence(
   listenPrefix: string,
   displayKind: "scoreboard" | "perimeter" = "scoreboard",
   diagnostics?: ScreenPresenceDiagnostics,
 ): void {
-  const connectionRef = useRef<DatabaseReference | null>(null);
-  const connectedRef = useRef(false);
-  const diagnosticsRef = useRef<ScreenPresenceDiagnostics | undefined>(
-    diagnostics,
-  );
+  const diagnosticsRef = useRef(diagnostics);
+  const flushRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     diagnosticsRef.current = diagnostics;
+    flushRef.current?.();
   }, [diagnostics]);
 
   useEffect(() => {
     if (!listenPrefix) return;
 
-    const connectedInfoRef = ref(database, ".info/connected");
-    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    const currentError = () =>
+      diagnosticsRef.current?.error?.slice(0, ERROR_MESSAGE_LIMIT) || null;
+    const presence = ref(database, `presence/${listenPrefix}`);
+    let current: ConnectionAttempt | undefined;
+    let stopped = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
 
-    const unsubscribe = onValue(connectedInfoRef, (snap) => {
-      if (snap.val() !== true) {
-        // The node is removed server-side by the registered onDisconnect
-        // handler; locally we just drop the reference and stop the heartbeat.
-        connectedRef.current = false;
-        if (heartbeat) {
-          clearInterval(heartbeat);
-          heartbeat = null;
-        }
-        connectionRef.current = null;
-        return;
+    const retire = () => {
+      const retired = current;
+      current = undefined;
+      if (retired?.submitted) {
+        // RTDB resends unacknowledged sets and updates in order on reconnect.
+        // Queue this exact-key deletion even while offline: it follows any
+        // replay of the retired row, which the old onDisconnect can't remove
+        // a second time. Other live tabs/installations have distinct keys.
+        void set(retired.target, null).catch((error: unknown) => {
+          console.warn("Could not remove retired screen presence", error);
+        });
       }
+    };
 
-      connectedRef.current = true;
-      const presenceRef = ref(database, `presence/${listenPrefix}`);
-      const pushedRef = push(presenceRef);
-      connectionRef.current = pushedRef;
+    const failed = (attempt: ConnectionAttempt, error: unknown) => {
+      if (current !== attempt) return;
+      console.warn("Could not report screen presence", error);
+      retire();
+      // The heartbeat timer retries registration with a new key. In
+      // particular, a pulse can't patch a row deleted while we were asleep.
+    };
 
-      // Register cleanup BEFORE setting presence (avoids race condition)
-      void onDisconnect(pushedRef).remove();
+    const flush = async (attempt: ConnectionAttempt) => {
+      if (current !== attempt || attempt.busy) return;
+      const error = currentError();
+      const errorChanged = error !== attempt.error;
+      if (!attempt.heartbeatDue && !errorChanged) return;
 
-      void set(pushedRef, {
-        connectedAt: serverTimestamp(),
-        displayKind,
-        ...buildDiagnosticsPayload(diagnosticsRef.current),
-      });
+      const patch = {
+        ...(attempt.heartbeatDue && { lastHeartbeat: serverTimestamp() }),
+        ...(errorChanged && {
+          error,
+          errorAt: error ? serverTimestamp() : null,
+        }),
+      };
+      attempt.heartbeatDue = false;
+      attempt.busy = true;
+      try {
+        await update(attempt.target, patch);
+        attempt.error = error;
+        attempt.busy = false;
+        // Coalesce changes (including a heartbeat) while the write was pending.
+        void flush(attempt);
+      } catch (error) {
+        failed(attempt, error);
+      }
+    };
 
-      heartbeat = setInterval(() => {
-        const target = connectionRef.current;
-        if (!target || !connectedRef.current) return;
-        void update(target, { lastHeartbeat: serverTimestamp() });
-      }, HEARTBEAT_INTERVAL_MS);
+    const register = async () => {
+      const attempt: ConnectionAttempt = {
+        target: push(presence),
+        submitted: false,
+        busy: true,
+        heartbeatDue: false,
+        error: null,
+      };
+      current = attempt;
+      try {
+        await onDisconnect(attempt.target).remove();
+        if (current !== attempt) return;
+
+        const { label, resolution } = diagnosticsRef.current ?? {};
+        attempt.error = currentError();
+        attempt.submitted = true;
+        await set(attempt.target, {
+          connectedAt: serverTimestamp(),
+          lastHeartbeat: serverTimestamp(),
+          displayKind,
+          ...(label && { label }),
+          ...(resolution && { resolution }),
+          ...(attempt.error && {
+            error: attempt.error,
+            errorAt: serverTimestamp(),
+          }),
+        });
+        attempt.busy = false;
+        void flush(attempt);
+      } catch (error) {
+        failed(attempt, error);
+      }
+    };
+
+    flushRef.current = () => {
+      if (current) void flush(current);
+    };
+
+    const disconnect = () => {
+      clearInterval(timer);
+      timer = undefined;
+      retire();
+    };
+    const unsubscribe = onValue(ref(database, ".info/connected"), (snap) => {
+      if (stopped) return;
+      if (snap.val() !== true) {
+        disconnect();
+      } else if (timer === undefined) {
+        timer = setInterval(() => {
+          if (!current) {
+            void register();
+          } else {
+            current.heartbeatDue = true;
+            void flush(current);
+          }
+        }, SCREEN_HEARTBEAT_INTERVAL_MS);
+        void register();
+      }
     });
 
     return () => {
+      stopped = true;
       unsubscribe();
-      connectedRef.current = false;
-      if (heartbeat) clearInterval(heartbeat);
-      if (connectionRef.current) {
-        void set(connectionRef.current, null);
-        connectionRef.current = null;
-      }
+      flushRef.current = null;
+      disconnect();
     };
   }, [listenPrefix, displayKind]);
-
-  // Error changes are merged into the live presence record; a null error
-  // clears the fields so the screen reports healthy again. While offline the
-  // record does not exist, and the connect payload already carries the latest
-  // error, so nothing is written here.
-  useEffect(() => {
-    const error = diagnostics?.error ?? null;
-    const target = connectionRef.current;
-    if (!target || !connectedRef.current) return;
-    void update(
-      target,
-      error
-        ? {
-            error: truncateError(error),
-            errorAt: serverTimestamp(),
-          }
-        : { error: null, errorAt: null },
-    );
-  }, [diagnostics?.error]);
 }

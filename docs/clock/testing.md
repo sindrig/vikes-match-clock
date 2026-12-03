@@ -98,6 +98,8 @@ On Linux, install the host libraries required by Playwright separately (its
 `install-deps chromium` command needs host package-manager privileges). Reusing
 a preinstalled browser/libraries is valid, but record it; it is not proof of
 a fresh-machine bootstrap.
+The Clock CI job pins Ubuntu 24.04, which is supported by the locked Playwright
+version's `install --with-deps chromium` step.
 
 No live credentials or Firebase login are required. Pass `VITE_USE_EMULATOR=true`
 explicitly at Vite startup/build time or to Playwright. The default development
@@ -176,6 +178,16 @@ anchored accessible name that permits only the optional numeric `tengd`
 connection badge. Presence can change between visibility and click. Perimeter,
 `Display 10` and other venues remain outside that locator; independent display
 and controller contexts remain required.
+
+`e2e/screen-presence.spec.ts` uses actual Firebase browser sessions and reads
+back the worker-owned presence rows. It checks the operator badges against one
+live perimeter connection and twelve stale rows, including an old renderer
+error, and checks raw keys after repeated remote restart commands and browser
+closure. The transport case holds a successful registration acknowledgement,
+closes that socket, observes server-side removal, then permits a reconnect
+and observes the SDK replay. After replay, only the new key may remain. This
+qualifies the application and RTDB emulator path; installed Windows/WebView2
+and physical output qualification remain separate.
 
 The two image-upload cases pass the original PNG bytes directly to Playwright
 as `{ name, mimeType, buffer }`. Each invocation names its file with the shared
