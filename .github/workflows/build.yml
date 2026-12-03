@@ -29,6 +29,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test explicit Storage CORS target selection with a stub CLI
+        run: timeout --signal=KILL 90s node --test scripts/set-storage-cors.test.mjs
+
       - uses: pnpm/action-setup@v4
         name: Install pnpm
         id: pnpm-install
