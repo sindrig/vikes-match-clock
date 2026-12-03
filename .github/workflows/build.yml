@@ -13,6 +13,9 @@ permissions:
 
 jobs:
   build-clock:
+    outputs:
+      artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
+      inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
     # Keep the runner on a release supported by the locked Playwright version.
     runs-on: ubuntu-24.04
     steps:
@@ -80,6 +83,7 @@ jobs:
         run: |
           python -m pip install PyYAML==6.0.3
           python -m unittest discover -s scripts -p test_root_upload_policy.py -v
+          python -m unittest discover -s scripts -p test_frontend_terraform_plan.py -v
 
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
@@ -264,9 +268,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/prod
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -338,9 +340,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/staging
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -398,6 +398,47 @@ jobs:
       firebase_project: vikes-match-clock-staging
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
+  verify-published-frontend:
+    needs: [build-clock, deploy-prod, deploy-staging, deploy-functions, deploy-functions-staging]
+    if: >-
+      ${{ !cancelled() && needs.build-clock.result == 'success' &&
+          ((needs.deploy-prod.result == 'success' && needs.deploy-functions.result == 'success') ||
+           (needs.deploy-staging.result == 'success' && needs.deploy-functions-staging.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TARGET: ${{ needs.deploy-prod.result == 'success' && 'production' || 'staging' }}
+      ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with:
+          artifact_id: ${{ env.ARTIFACT_ID }}
+          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
+          revision: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.34.9"
+      - name: Prepare pinned Chromium
+        working-directory: ./clock
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Compare the served frontend with this run's artifact
+        run: python -B scripts/verify_frontend_release.py verify --environment "$TARGET" --build ./build --source "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID/$GITHUB_SHA"
+      - name: Check anonymous display selection, login form and API health
+        working-directory: ./clock
+        run: timeout --signal=KILL 90s node tests/published-frontend-smoke.mjs "$TARGET"
 
   notify:
     runs-on: ubuntu-latest
