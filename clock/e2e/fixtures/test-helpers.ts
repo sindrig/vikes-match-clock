@@ -129,7 +129,7 @@ export async function loginWithEmulatorUser(page: Page): Promise<void> {
     .waitFor({ state: "visible", timeout: 10000 });
 }
 
-async function verifyServedEmulators(page: Page) {
+export async function verifyServedEmulators(page: Page) {
   // The flag alone cannot reconfigure an already running/built app. Probe the
   // actual served Firebase singleton before any application login or command.
   const localOnly = (route: Route) => {

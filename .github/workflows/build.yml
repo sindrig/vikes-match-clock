@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-clock:
-    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    # Keep the runner on a release supported by the locked Playwright version.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v2
