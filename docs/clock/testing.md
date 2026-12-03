@@ -177,6 +177,16 @@ connection badge. Presence can change between visibility and click. Perimeter,
 `Display 10` and other venues remain outside that locator; independent display
 and controller contexts remain required.
 
+`e2e/screen-presence.spec.ts` uses actual Firebase browser sessions and reads
+back the worker-owned presence rows. It checks the operator badges against one
+live perimeter connection and twelve stale rows, including an old renderer
+error, and checks raw keys after repeated remote restart commands and browser
+closure. The transport case holds a successful registration acknowledgement,
+closes that socket, observes server-side removal, then permits a reconnect
+and observes the SDK replay. After replay, only the new key may remain. This
+qualifies the application and RTDB emulator path; installed Windows/WebView2
+and physical output qualification remain separate.
+
 The two image-upload cases pass the original PNG bytes directly to Playwright
 as `{ name, mimeType, buffer }`. Each invocation names its file with the shared
 fixture id and a fresh UUID, so it creates no temporary PNG beside the spec and
