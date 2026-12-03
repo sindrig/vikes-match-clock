@@ -98,6 +98,8 @@ On Linux, install the host libraries required by Playwright separately (its
 `install-deps chromium` command needs host package-manager privileges). Reusing
 a preinstalled browser/libraries is valid, but record it; it is not proof of
 a fresh-machine bootstrap.
+The Clock CI job pins Ubuntu 24.04, which is supported by the locked Playwright
+version's `install --with-deps chromium` step.
 
 No live credentials or Firebase login are required. Pass `VITE_USE_EMULATOR=true`
 explicitly at Vite startup/build time or to Playwright. The default development
