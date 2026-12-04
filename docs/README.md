@@ -38,6 +38,8 @@ document; entrypoints carry short safety rules and navigation.
 
 ## Operations and platforms
 
+For PR checks, see [Reading the Clock CI result](ci-validation.md).
+
 These links describe procedures for separately authorized work. Reading or
 editing them does not authorize deployment, state mutation or hardware I/O.
 
