@@ -29,6 +29,9 @@ jobs:
       - name: Validate aggregate decisions with fixture job results
         run: node --test .github/scripts/clock-validation-gate.test.mjs
 
+      - name: Test explicit Storage CORS target selection with a stub CLI
+        run: timeout --signal=KILL 90s node --test scripts/set-storage-cors.test.mjs
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -37,11 +40,33 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
 
+      - name: Check release consumers use the gated build before mutation
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s .github/scripts -p test_release_preflight.py -v
+          python -m unittest discover -s scripts -p test_firebase_workflows.py -v
+          python -m unittest discover -s scripts -p test_release_outcome.py -v
+          python -m unittest discover -s scripts -p test_root_upload_policy.py -v
+          python -m unittest discover -s scripts -p test_frontend_terraform_plan.py -v
+
+      - name: Check release tooling offline
+        working-directory: scripts
+        run: |
+          timeout --signal=KILL 90s python -m unittest -v test_verify_storage_release
+          timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
+
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
 
       - name: Run Python tests
         run: cd clock-api/v3 && python -m pytest tests/ -v
+
+      - name: Test and report Lambda runtime source manifest for tested revision
+        run: |
+          timeout --signal=KILL 90s python -m unittest discover -s scripts -p test_lambda_runtime_source_manifest.py -v
+          timeout --signal=KILL 90s python scripts/lambda_runtime_source_manifest.py "$GITHUB_SHA"
 
   unit-coverage:
     runs-on: ubuntu-24.04
@@ -50,6 +75,7 @@ jobs:
     outputs:
       coverage_id: ${{ steps.upload.outputs.artifact-id }}
       coverage_sha256: ${{ steps.digest.outputs.sha256 }}
+      coverage_json_sha256: ${{ steps.digest.outputs.json_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,19 +85,23 @@ jobs:
         working-directory: ./clock
         run: pnpm test:coverage
 
-      - name: Record coverage report digest
+      - name: Record both coverage report digests
         id: digest
         run: |
-          file=clock/coverage/cobertura-coverage.xml
-          test -s "$file"
-          echo "sha256=$(sha256sum "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          cd clock/coverage
+          test -s cobertura-coverage.xml
+          test -s coverage-final.json
+          echo "sha256=$(sha256sum cobertura-coverage.xml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "json_sha256=$(sha256sum coverage-final.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload coverage report
         id: upload
         uses: actions/upload-artifact@v4
         with:
           name: clock-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: clock/coverage/cobertura-coverage.xml
+          path: |
+            clock/coverage/cobertura-coverage.xml
+            clock/coverage/coverage-final.json
           if-no-files-found: error
           retention-days: 7
 
@@ -92,17 +122,19 @@ jobs:
         with:
           artifact-ids: ${{ needs.unit-coverage.outputs.coverage_id }}
           merge-multiple: true
-          path: ${{ runner.temp }}/clock-coverage
+          path: clock/coverage
       - name: Verify coverage report bytes
         env:
           EXPECTED: ${{ needs.unit-coverage.outputs.coverage_sha256 }}
+          EXPECTED_JSON: ${{ needs.unit-coverage.outputs.coverage_json_sha256 }}
+        working-directory: clock/coverage
         run: |
-          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
-          printf '%s  %s\n' "$EXPECTED" "$RUNNER_TEMP/clock-coverage/cobertura-coverage.xml" | sha256sum --check
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ && "$EXPECTED_JSON" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" cobertura-coverage.xml "$EXPECTED_JSON" coverage-final.json | sha256sum --check
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: ${{ runner.temp }}/clock-coverage/cobertura-coverage.xml
+          files: ./clock/coverage/coverage-final.json,./clock/coverage/cobertura-coverage.xml
           disable_search: true
           flags: unittests
           fail_ci_if_error: false
@@ -121,10 +153,16 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-clock
       - uses: actions/cache@v4
+        id: emulator-cache
         name: Cache Firebase emulator binaries
         with:
           path: ~/.cache/firebase/emulators
           key: firebase-emulators-${{ runner.os }}-${{ runner.arch }}-${{ env.FIREBASE_CLI_VERSION }}
+
+      - name: Record emulator cache outcome
+        env:
+          EMULATOR_HIT: ${{ steps.emulator-cache.outputs.cache-hit }}
+        run: printf 'Emulator binaries exact hit=%s\n' "${EMULATOR_HIT:-false}"
 
       - name: Install Playwright browsers
         working-directory: ./clock
@@ -233,9 +271,22 @@ jobs:
         run: |
           test -z "$(git status --porcelain)"
           python3 -B .github/scripts/gateway_scope.py
-      - name: Test gateway change scope
+      - name: Report advisory kiosk change scope
+        env:
+          PYTHONPATH: .github/scripts
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from kiosk_scope_adapter import classify_kiosk_checkout
+          sha = os.environ['GITHUB_SHA']
+          scope = classify_kiosk_checkout(os.environ['GITHUB_EVENT_NAME'], Path(os.environ['GITHUB_EVENT_PATH']), sha, checkout=Path.cwd())
+          print(f'{sha}: kiosk={scope.scope}')
+          PY
+
+      - name: Test gateway and kiosk change scope
         working-directory: .github/scripts
-        run: python3 -B -m unittest -v test_gateway_scope
+        run: timeout --signal=KILL 90s python3 -B -m unittest -v test_gateway_scope test_kiosk_scope test_kiosk_scope_adapter
       - uses: actions/setup-node@v4
         if: steps.scope.outputs.decision == 'run'
         with:
@@ -280,9 +331,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     outputs:
       artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
+      inventory_sha256: ${{ steps.inventory.outputs.digest }}
       revision: ${{ steps.tested-checkout.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
@@ -306,13 +359,43 @@ jobs:
           test "$revision" = "$GITHUB_SHA"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
+      - name: Record the build tree digest
+        id: inventory
+        run: |
+          digest=$(python3 -B scripts/clock_build_inventory.py --build clock/build --print-sha256)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Record frontend manifests from the built files
+        run: |
+          timeout --signal=KILL 90s python3 -B scripts/inventory_frontend_release.py --build clock/build
+          timeout --signal=KILL 90s python3 -B scripts/verify_frontend_release.py manifest --build clock/build --environment staging --source "$GITHUB_SHA"
+
       - name: Upload build artifact
         id: upload-clock
         uses: actions/upload-artifact@v4
         with:
           name: clock-build
           path: clock/build/
+          if-no-files-found: error
           retention-days: 1
+
+      - name: Verify the uploaded Clock build by artifact ID
+        uses: ./.github/actions/download-clock-build
+        with:
+          artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
+          revision: ${{ github.sha }}
+          inventory_sha256: ${{ steps.inventory.outputs.digest }}
+
+      - name: Check that a different tree digest is rejected
+        env:
+          TREE_SHA: ${{ steps.inventory.outputs.digest }}
+        run: |
+          wrong=$(printf '%064d' 0)
+          status=0
+          message=$(python -B scripts/clock_build_inventory.py --build ./build --expect-sha256="$wrong" 2>&1) || status=$?
+          test "$status" = 1
+          test "$message" = "Clock build tree digest mismatch: expected $wrong, computed $TREE_SHA"
+          echo "$message"
 
   build-clock:
     name: build-clock
@@ -324,6 +407,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.gate.outputs.artifact_id }}
       artifact_digest: ${{ steps.gate.outputs.artifact_digest }}
+      inventory_sha256: ${{ steps.gate.outputs.inventory_sha256 }}
       revision: ${{ steps.gate.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
@@ -341,6 +425,9 @@ jobs:
           const {artifact_id, revision} = validatedBuild(needs, process.env.GITHUB_SHA);
           const digest = needs['static-build'].outputs.artifact_digest;
           if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new Error('Missing build ZIP digest');
+          const tree = needs['static-build'].outputs.inventory_sha256;
+          if (typeof tree !== 'string' || !/^[0-9a-f]{64}$/.test(tree)) throw new Error('Missing build tree digest');
+          appendFileSync(process.env.GITHUB_OUTPUT, `inventory_sha256=${tree}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `artifact_id=${artifact_id}\nrevision=${revision}\nartifact_digest=${digest}\n`);
           JS
 
@@ -351,6 +438,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     steps:
       - name: Verify build outputs on a fresh runner
         env:
@@ -374,8 +462,23 @@ jobs:
           printf '%s  %s\n' "$ZIP_DIGEST" "$RUNNER_TEMP/clock-build.zip" | sha256sum --check
           printf 'Verified run=%s revision=%s artifact=%s zip_sha256=%s\n' "$GITHUB_RUN_ID" "$REVISION" "$ARTIFACT_ID" "$ZIP_DIGEST"
 
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - name: Exercise the release preflight on the gated artifact
+        uses: ./.github/actions/download-clock-build
+        with: &clock_artifact
+          artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+          revision: ${{ needs.build-clock.outputs.revision }}
+          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
+
   deploy-prod:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
     needs: [build-clock, deploy-functions]
     concurrency:
       group: deploy-prod
@@ -384,13 +487,12 @@ jobs:
     env:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -406,9 +508,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/prod
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -418,31 +518,31 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Production
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
 
-      - uses: w9jds/setup-firebase@main
+      - uses: w9jds/setup-firebase@869785322147e6a53d463a55db0a5af1b4ce4ba6
         with:
           tools-version: 11.9.0
           firebase_token: ${{ secrets.FIREBASE_TOKEN }}
+
+      - name: Deploy database rules
+        run: firebase deploy --only database -P vikes-match-clock-firebase --token $FIREBASE_TOKEN
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
       - name: Restart all screens
         run: |
           for baseKey in vikinni vikuti safamyriuti hasteinsvollur kopavogsvollur krvollur meistaravellir; do
             firebase -P vikes-match-clock-firebase database:set /states/$baseKey/controller/refreshToken -f -d '"'$(uuidgen)'"' --token $FIREBASE_TOKEN
           done
-
-      - name: Deploy database rules
-        run: firebase deploy --only database -P vikes-match-clock-firebase --token $FIREBASE_TOKEN
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-staging:
     runs-on: ubuntu-latest
@@ -452,19 +552,20 @@ jobs:
       cancel-in-progress: false
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     permissions:
       id-token: write
       contents: read
       pull-requests: write
+      actions: read
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -480,9 +581,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/staging
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -492,28 +591,17 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Staging
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
 
-      - name: Comment on PR with staging URL
-        uses: actions/github-script@v7
-        with:
-          script: |
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: 'Deployed to staging: https://staging-klukka.irdn.is'
-            })
-
-      - uses: w9jds/setup-firebase@main
+      - uses: w9jds/setup-firebase@869785322147e6a53d463a55db0a5af1b4ce4ba6
         with:
           tools-version: 11.9.0
           firebase_token: ${{ secrets.FIREBASE_TOKEN }}
@@ -523,25 +611,87 @@ jobs:
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
+      - name: Comment on PR with staging URL
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: 'Deployed to staging: https://staging-klukka.irdn.is'
+            })
+
   deploy-functions:
     needs: build-clock
+    permissions:
+      actions: read
+      contents: read
     if: github.ref == 'refs/heads/master'
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-firebase
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-functions-staging:
     needs: build-clock
+    permissions:
+      actions: read
+      contents: read
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-staging
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
+  verify-published-frontend:
+    needs: [build-clock, deploy-prod, deploy-staging, deploy-functions, deploy-functions-staging]
+    if: >-
+      ${{ !cancelled() && needs.build-clock.result == 'success' &&
+          ((needs.deploy-prod.result == 'success' && needs.deploy-functions.result == 'success') ||
+           (needs.deploy-staging.result == 'success' && needs.deploy-functions-staging.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TARGET: ${{ needs.deploy-prod.result == 'success' && 'production' || 'staging' }}
+      ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.34.9"
+      - name: Prepare pinned Chromium
+        working-directory: ./clock
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Compare the served frontend with this run's artifact
+        run: python -B scripts/verify_frontend_release.py verify --environment "$TARGET" --build ./build --source "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID/$GITHUB_SHA"
+      - name: Check anonymous display selection, login form and API health
+        working-directory: ./clock
+        run: timeout --signal=KILL 90s node tests/published-frontend-smoke.mjs "$TARGET"
 
   notify:
     runs-on: ubuntu-latest
@@ -552,12 +702,21 @@ jobs:
       - deploy-staging
       - deploy-functions
       - deploy-functions-staging
+      - verify-published-frontend
     steps:
       - uses: actions/checkout@v2
 
-      - name: Set error color
-        if: needs.build-clock.result != 'success'
-        run: echo "SLACK_COLOR=#FF0000" >> $GITHUB_ENV
+      - name: Summarize selected release and validation outcomes
+        id: outcome
+        env:
+          RELEASE_TARGET: >-
+            ${{ github.ref == 'refs/heads/master' && 'Production' ||
+                (github.event_name == 'pull_request' &&
+                 contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+                 (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')) && 'Staging' ||
+                'validation-only' }}
+          RELEASE_RESULTS: ${{ toJSON(needs) }}
+        run: python3 -IB scripts/release_outcome.py
 
       - name: Slack Notification
         uses: rtCamp/action-slack-notify@v2
@@ -566,4 +725,6 @@ jobs:
           SLACK_USERNAME: Vikes matchclock
           SLACK_ICON_EMOJI: ":vikes:"
           SLACK_TITLE: Vikes github actions run
+          SLACK_COLOR: ${{ steps.outcome.outputs.color }}
+          SLACK_MESSAGE: ${{ steps.outcome.outputs.message }}
           SLACK_FOOTER: "Eurovikes"

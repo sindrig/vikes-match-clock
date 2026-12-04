@@ -53,6 +53,15 @@ async function proof(page: Page, phase: string) {
 }
 
 async function boot(page: Page) {
+  // These journeys start online, then observe a real browser offline event.
+  // A loopback-only runner can reach the emulators while Chromium initially
+  // reports offline; establish the starting state before mounting the app.
+  if (!(await page.evaluate(() => navigator.onLine))) {
+    await page.goto("about:blank");
+    await page.context().setOffline(true);
+    await page.context().setOffline(false);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  }
   const errors: string[] = [];
   pageErrors.set(page, errors);
   page.on("pageerror", (error) => errors.push(error.message));

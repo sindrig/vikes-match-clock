@@ -29,6 +29,7 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - name: Setup pnpm cache
+      id: clock-store
       uses: actions/cache@v4
       with:
         path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
@@ -37,7 +38,15 @@ runs:
     - name: Install dependencies
       working-directory: ./clock
       shell: bash
-      run: pnpm install --frozen-lockfile
+      run: |
+        pnpm install --frozen-lockfile
+        git diff --exit-code HEAD -- package.json pnpm-lock.yaml
+
+    - name: Record dependency cache outcome
+      shell: bash
+      env:
+        CLOCK_HIT: ${{ steps.clock-store.outputs.cache-hit }}
+      run: printf 'Clock store exact hit=%s\n' "${CLOCK_HIT:-false}"
 
     - name: Generate TypeScript client
       shell: bash
