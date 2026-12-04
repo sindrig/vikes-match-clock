@@ -107,7 +107,11 @@ describeRules("Firebase audit rules", () => {
 
   it("rejects a write from a user without venue access", async () => {
     const db = env.authenticatedContext(OUTSIDER).database();
-    await assertFails(db.ref(`audit/${LOCATION}/outsider-event`).set(validEvent));
+    await assertFails(
+      db
+        .ref(`audit/${LOCATION}/outsider-event`)
+        .set({ ...validEvent, uid: OUTSIDER }),
+    );
   });
 
   it("denies unauthorized reads of audit history", async () => {

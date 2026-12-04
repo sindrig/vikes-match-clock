@@ -162,11 +162,17 @@ jobs:
           wait_port 9099 "Auth emulator"
           wait_port 9199 "Storage emulator"
 
-      - name: Run Firebase Realtime Database rules tests
+      - name: Run Firebase Database and Storage rules tests
         working-directory: ./functions
         env:
           RUN_RULES_TESTS: "true"
-        run: npm exec vitest run src/__tests__/audit-rules.test.ts src/__tests__/perimeter-overlay-rules.test.ts src/__tests__/scorer-storage-rules.test.ts
+        # The suites share local emulator state with the browser tests below.
+        run: >-
+          npm exec -- vitest run --maxWorkers=1 --no-file-parallelism
+          src/__tests__/audit-rules.test.ts
+          src/__tests__/perimeter-overlay-rules.test.ts
+          src/__tests__/scorer-storage-rules.test.ts
+          src/__tests__/storage-rules.test.ts
 
       - name: Start Vite dev server
         working-directory: ./clock
