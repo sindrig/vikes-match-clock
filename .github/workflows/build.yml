@@ -75,6 +75,7 @@ jobs:
     outputs:
       coverage_id: ${{ steps.upload.outputs.artifact-id }}
       coverage_sha256: ${{ steps.digest.outputs.sha256 }}
+      coverage_json_sha256: ${{ steps.digest.outputs.json_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,19 +85,23 @@ jobs:
         working-directory: ./clock
         run: pnpm test:coverage
 
-      - name: Record coverage report digest
+      - name: Record both coverage report digests
         id: digest
         run: |
-          file=clock/coverage/cobertura-coverage.xml
-          test -s "$file"
-          echo "sha256=$(sha256sum "$file" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          cd clock/coverage
+          test -s cobertura-coverage.xml
+          test -s coverage-final.json
+          echo "sha256=$(sha256sum cobertura-coverage.xml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "json_sha256=$(sha256sum coverage-final.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload coverage report
         id: upload
         uses: actions/upload-artifact@v4
         with:
           name: clock-coverage-${{ github.run_id }}-${{ github.run_attempt }}
-          path: clock/coverage/cobertura-coverage.xml
+          path: |
+            clock/coverage/cobertura-coverage.xml
+            clock/coverage/coverage-final.json
           if-no-files-found: error
           retention-days: 7
 
@@ -117,17 +122,19 @@ jobs:
         with:
           artifact-ids: ${{ needs.unit-coverage.outputs.coverage_id }}
           merge-multiple: true
-          path: ${{ runner.temp }}/clock-coverage
+          path: clock/coverage
       - name: Verify coverage report bytes
         env:
           EXPECTED: ${{ needs.unit-coverage.outputs.coverage_sha256 }}
+          EXPECTED_JSON: ${{ needs.unit-coverage.outputs.coverage_json_sha256 }}
+        working-directory: clock/coverage
         run: |
-          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
-          printf '%s  %s\n' "$EXPECTED" "$RUNNER_TEMP/clock-coverage/cobertura-coverage.xml" | sha256sum --check
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ && "$EXPECTED_JSON" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" cobertura-coverage.xml "$EXPECTED_JSON" coverage-final.json | sha256sum --check
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: ${{ runner.temp }}/clock-coverage/cobertura-coverage.xml
+          files: ./clock/coverage/coverage-final.json,./clock/coverage/cobertura-coverage.xml
           disable_search: true
           flags: unittests
           fail_ci_if_error: false
