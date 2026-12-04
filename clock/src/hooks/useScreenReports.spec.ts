@@ -1,6 +1,6 @@
 import type { Mock } from "vitest";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import useScreenReports from "./useScreenReports";
 
 type ValueCallback = (snap: {
@@ -20,9 +20,11 @@ const mockedOnValue = onValue as unknown as Mock;
 let reportCallback: ValueCallback | null = null;
 
 const deliver = (value: unknown) => {
-  reportCallback?.({
-    exists: () => value != null,
-    val: () => value,
+  act(() => {
+    reportCallback?.({
+      exists: () => value != null,
+      val: () => value,
+    });
   });
 };
 
@@ -97,6 +99,8 @@ describe("useScreenReports", () => {
     deliver({
       legacy: { connectedAt: 100 },
       broken: { label: "no timestamp" },
+      negative: { connectedAt: -100 },
+      nan: { connectedAt: NaN },
       junk: "not-an-object",
     });
 
@@ -134,5 +138,30 @@ describe("useScreenReports", () => {
 
     rerender({ prefix: "" });
     await waitFor(() => expect(result.current).toEqual([]));
+  });
+
+  it("does not reuse an old snapshot or accept retired deliveries after a venue switch and return", () => {
+    const { result, rerender } = renderHook(
+      ({ prefix }) => useScreenReports(prefix),
+      { initialProps: { prefix: "vikuti" } },
+    );
+    const retired = reportCallback;
+    deliver({ first: { connectedAt: 100 } });
+    expect(result.current).toHaveLength(1);
+
+    rerender({ prefix: "virkid" });
+    expect(result.current).toEqual([]);
+    rerender({ prefix: "vikuti" });
+    act(() => {
+      retired?.({
+        exists: () => true,
+        val: () => ({ first: { connectedAt: 100 } }),
+      });
+    });
+    expect(result.current).toEqual([]);
+    deliver({ current: { connectedAt: 200 } });
+    expect(result.current.map(({ connectionId }) => connectionId)).toEqual([
+      "current",
+    ]);
   });
 });

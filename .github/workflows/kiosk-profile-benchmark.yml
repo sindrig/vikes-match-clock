@@ -2,13 +2,18 @@ name: Benchmark kiosk Rust test profiles
 
 on:
   workflow_dispatch:
-  workflow_call:
+  # Exercise the harness when its own workflow changes.
+  pull_request:
+    paths:
+      - .github/workflows/kiosk-profile-benchmark.yml
+      - .github/workflows/kiosk-profile-benchmark-job.yml
 
 permissions:
   contents: read
 
 jobs:
   cold:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false
       max-parallel: 1
