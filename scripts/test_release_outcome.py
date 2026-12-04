@@ -39,6 +39,7 @@ class ReleaseOutcomeTest(unittest.TestCase):
                     needs = {
                         'build-clock': {'result': gate},
                         functions: {'result': fn},
+                        'verify-published-frontend': {'result': 'success'},
                     }
                     if web is not None:
                         needs[frontend] = {'result': web}
@@ -48,4 +49,15 @@ class ReleaseOutcomeTest(unittest.TestCase):
                     )
                     self.assertEqual(ok, expected == 'workflow steps completed')
                     if ok:
-                        self.assertIn('Served revision is unverified', message)
+                        self.assertIn('Published frontend check: success', message)
+
+    def test_publish_check_is_required_for_a_successful_release(self):
+        needs = {job: {'result': 'success'} for job in (
+            'build-clock', 'deploy-functions', 'deploy-prod'
+        )}
+        for status in (None, 'failure', 'cancelled', 'skipped'):
+            if status is not None:
+                needs['verify-published-frontend'] = {'result': status}
+            ok, message = summarize('Production', needs)
+            self.assertFalse(ok)
+            self.assertIn(f'Published frontend check: {status or "missing"}', message)

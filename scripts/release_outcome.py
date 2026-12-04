@@ -17,25 +17,26 @@ def summarize(target, needs):
         'Staging': ('deploy-functions-staging', 'deploy-staging'),
     }
     functions, frontend = (result(job) for job in jobs[target])
+    published = result('verify-published-frontend')
+    phases = (functions, frontend, published)
     if validation != 'success':
         outcome = 'blocked by required validation'
-    elif 'failure' in (functions, frontend):
+    elif 'failure' in phases:
         outcome = 'failed'
-    elif 'cancelled' in (functions, frontend):
+    elif 'cancelled' in phases:
         outcome = 'cancelled'
-    elif functions == frontend == 'success':
+    elif all(phase == 'success' for phase in phases):
         outcome = 'workflow steps completed'
     else:
         outcome = 'incomplete'
     message = (
         f'{target} release: {outcome}. Required validation: {validation}. '
-        f'Functions: {functions}. Frontend: {frontend}.'
+        f'Functions: {functions}. Frontend: {frontend}. '
+        f'Published frontend check: {published}.'
     )
     success = outcome == 'workflow steps completed'
-    if success:
-        message += ' Served revision is unverified.'
-        if target == 'Production':
-            message += ' Client refresh is unverified.'
+    if success and target == 'Production':
+        message += ' Client refresh is unverified.'
     return success, message
 
 

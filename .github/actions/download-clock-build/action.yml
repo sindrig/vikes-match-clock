@@ -39,9 +39,32 @@ runs:
           exit 1
         fi
 
+    - name: Wait for the uploaded ID in this run's artifact list
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD_ARTIFACT_ID: ${{ inputs.artifact_id }}
+      run: |
+        # An upload can finish before the list used by download-artifact
+        # includes the new ID. Retry only visibility, never a digest failure.
+        for delay in 1 2 4 8 0; do
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .id')
+          if grep -Fxq "$BUILD_ARTIFACT_ID" <<< "$ids"; then
+            echo "Verified artifact ID $BUILD_ARTIFACT_ID is visible in run $GITHUB_RUN_ID"
+            exit 0
+          fi
+          sleep "$delay"
+        done
+        echo 'Expected Clock artifact ID was not visible in this run' >&2
+        exit 1
+
     - name: Download build artifact
       uses: actions/download-artifact@v4
       with:
+        github-token: ${{ github.token }}
+        repository: ${{ github.repository }}
+        run-id: ${{ github.run_id }}
         artifact-ids: ${{ inputs.artifact_id }}
         merge-multiple: true
         path: ./build
