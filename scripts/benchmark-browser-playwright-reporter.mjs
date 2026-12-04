@@ -19,16 +19,6 @@ export default class BenchmarkPlaywrightReporter {
 
   onTestEnd(test, result) {
     const file = testFile(test.location.file, "e2e");
-    if (process.env.DIAGNOSE_SESSION === "true") {
-      for (const error of result.errors) {
-        // Print only repository source coordinates, never assertion payloads.
-        const source = `${error.location?.file ?? ""}:${error.location?.line ?? 0}:${error.location?.column ?? 0}\n${error.stack ?? ""}`;
-        const frames =
-          source.match(/\be2e\/(?:fixtures\/)?[\w.-]+\.tsx?:\d+:\d+/g) ?? [];
-        const summary = [...new Set(frames)].slice(0, 6).join(", ");
-        console.log(`Diagnostic frames: ${summary || "unavailable"}`);
-      }
-    }
     console.log(
       `Playwright ${file}:${test.location.line}:${test.location.column} ` +
         `[${testIdentity(test.id).slice(0, 12)}] ${result.status} ` +

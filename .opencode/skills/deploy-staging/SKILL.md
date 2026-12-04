@@ -1,13 +1,15 @@
 ---
 name: deploy-staging
-description: Build the clock frontend and deploy to staging (S3 cp + CloudFront invalidation)
+description: Build the clock frontend and deploy a root release or subpath bundle to staging
 ---
 
 # Deploy Staging Skill
 
 Build the `clock/` React app and deploy it to the staging environment at https://staging-klukka.irdn.is.
 
-Supports **subpath bundle locations** (e.g. `staging-klukka.irdn.is/my-feature/`). These separate uploaded frontend files, not application data or browser sessions. Root deployments can remove these bundles.
+Supports **subpath bundle locations** (e.g. `staging-klukka.irdn.is/my-feature/`).
+Each prefix holds its own frontend files and shares staging data and browser
+storage. Both manual and CI root publication preserve destination-only keys.
 
 ## Shared staging boundaries
 
@@ -20,6 +22,7 @@ Supports **subpath bundle locations** (e.g. `staging-klukka.irdn.is/my-feature/`
 
 - Existing approved AWS CLI access for staging and operator-provided `STAGING_BUCKET` / `CLOUDFRONT_DISTRIBUTION_ID` metadata. See [the environment contract](../../../docs/environment.md#manual-aws-staging-operations) for retrieval and loaders.
 - `pnpm` installed and `clock/node_modules` present
+- Linux with Python 3.10+ for root build inventory
 
 No fixed credential path or Devpod installation is required. GitHub Actions uses OIDC for CI AWS deployment jobs; that does not configure a local shell. The legacy `infra/devpod-creds/` stack creates a static IAM key and provisions a specific remote host. It remains available to authorized operators of that installation, and is not a missing-credentials fallback for this skill.
 
@@ -71,7 +74,7 @@ For root deploy:
 
 ```bash
 # Working directory: clock/
-pnpm build
+VITE_BASE_PATH= pnpm build
 ```
 
 For subpath deploy:
@@ -83,24 +86,32 @@ VITE_BASE_PATH=<subpath> pnpm build
 
 Verify the `clock/build/` directory exists and contains `index.html`.
 
-### 5. Deploy to S3
-
-**Do NOT use `aws s3 sync`** — it skips files with the same size, which can leave stale content. Instead, use `aws s3 cp --recursive` to force-upload all files.
+### 5. Publish to staging
 
 #### Root deploy (default)
 
-**Deletion scope:** This removes every object in the staging bucket except `pr-images/*`, including all other subpath bundles and older hashed assets, before uploading the root build. Coordinate with other staging users and inspect the deletion dry run first. This is not a retention or atomic deployment procedure.
+From the repository root in the same shell as step 1, publish the private,
+unchanged root build in `clock/build/`. The script requires the approved
+staging bucket name and distribution ID from step 1. It rejects subpath
+arguments, bucket prefixes, and builds that fail root inventory.
 
 ```bash
-aws s3 rm "s3://$STAGING_BUCKET" --recursive --exclude "pr-images/*" --dryrun --region eu-west-1
+./scripts/deploy-staging-root.sh
 ```
 
-```bash
-aws s3 rm "s3://$STAGING_BUCKET" --recursive --exclude "pr-images/*" --region eu-west-1
-aws s3 cp clock/build/ "s3://$STAGING_BUCKET" --recursive --region eu-west-1
-```
-
-The `--exclude "pr-images/*"` preserves PR screenshot uploads for this manual command only. The `sandbox-deploy` workflow in `.github/workflows/build.yml` deploys at bucket root with `delete-removed: true` and no `pr-images` exclusion configured. Treat subpath bundles and PR images as removable by CI; this skill does not change that deployment behavior. Then `cp --recursive` uploads every file unconditionally.
+The script copies only admitted files, with `index.html` last. It requests
+invalidation of `/index.html` and waits for completion only after every copy
+succeeds. Earlier copies can remain after failure. The script issues no object
+deletions, preserving destination-only keys such as earlier hashed assets,
+`pr-images/` and subpath bundles. Matching release keys can be overwritten.
+Coordinate with other publishers. The `deploy-staging` CI job selected by
+the `sandbox-deploy` label also preserves destination-only keys with
+`delete-removed: false`. Other writers and lifecycle rules can remove
+retained objects. Retention and runtime coverage require separate evidence.
+To check the served entry and its direct JS/CSS against the extracted artifact,
+run the [release verifier](../../../scripts/verify_frontend_release.py) from the
+repository root with `verify --build <extracted-build> --environment staging
+--source <artifact-id>`. Keep the run, commit, artifact ID and result together.
 
 #### Subpath deploy
 
@@ -109,25 +120,15 @@ aws s3 rm "s3://$STAGING_BUCKET/<subpath>/" --recursive --region eu-west-1
 aws s3 cp clock/build/ "s3://$STAGING_BUCKET/<subpath>/" --recursive --region eu-west-1
 ```
 
-Only remove/upload the validated subpath. This deletes the prior files under that prefix; it does not protect them from a later manual or CI root deployment. It also does not isolate Firebase or browser storage.
+Only remove and upload files under the validated subpath. This replaces the
+prior bundle, including any older assets under that prefix. A later subpath
+deployment or cleanup can remove these files. Firebase and browser storage
+are shared.
 
-### 6. Invalidate CloudFront and wait
+### 6. Invalidate CloudFront and wait for a subpath deployment
 
-For root deploy:
-
-```bash
-INVALIDATION_ID=$(aws cloudfront create-invalidation \
-  --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
-  --paths "/index.html" \
-  --query 'Invalidation.Id' --output text)
-echo "Invalidation ID: $INVALIDATION_ID"
-aws cloudfront wait invalidation-completed \
-  --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
-  --id "$INVALIDATION_ID"
-echo "Invalidation complete"
-```
-
-For subpath deploy:
+The root script already performs its invalidation and wait. For the subpath
+procedure, continue here only after the subpath upload succeeds.
 
 ```bash
 INVALIDATION_ID=$(aws cloudfront create-invalidation \
@@ -165,7 +166,7 @@ aws s3 rm "s3://$STAGING_BUCKET/<subpath>/" --recursive --region eu-west-1
 
 - If `pnpm build` fails: show the build errors, do NOT proceed to deploy
 - If S3 upload fails: stop subsequent deployment steps and report the error with secrets redacted. Ask the infrastructure maintainer for the correct existing session/profile, target metadata or permissions. Do not treat denied access or expired credentials as a reason to apply Terraform, mint keys or start login automatically.
-- If CloudFront invalidation fails: deploy still succeeded (S3 has new files), just note the CF invalidation failed
+- If CloudFront invalidation or its wait fails: report that S3 publication finished and CloudFront completion is unconfirmed.
 
 ## Important notes
 
@@ -174,7 +175,7 @@ aws s3 rm "s3://$STAGING_BUCKET/<subpath>/" --recursive --region eu-west-1
 - CloudFront caches aggressively; without invalidation, changes may take up to 24h to appear.
 - Only `/index.html` is invalidated for root deploys because asset files are content-hashed (unique filenames on each build).
 - For subpath deploys, `/<subpath>/*` is invalidated to cover all files under that path.
-- Subpath files can coexist until overwritten or removed, but sessions/data are shared and root deployments can delete every subpath.
+- Subpath files can coexist until overwritten or removed. Sessions and data remain shared.
 
 ## Uploading screenshots for PRs
 
@@ -196,4 +197,6 @@ Then reference in PR/comment markdown:
 
 **IMPORTANT: CloudFront caches aggressively.** If you reuse the same filename for an updated screenshot, CloudFront will serve the old cached version. Always include a timestamp or unique suffix in the filename to bust the cache. Never reuse a previous screenshot path when updating an image.
 
-These images are served via CloudFront and don't need invalidation (unique paths). The manual root deletion above excludes `pr-images/`; CI root deployment has no such exclusion configured, so persistence across all deployments is not guaranteed.
+Unique screenshot paths are served through CloudFront without invalidation.
+Both manual and CI root publication preserve destination-only keys under
+`pr-images/`. Other writers and lifecycle rules can affect persistence.

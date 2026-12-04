@@ -1,0 +1,304 @@
+name: Kiosk profile benchmark job
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+      cache-mode:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: ${{ inputs.cache-mode }} / ${{ inputs.profile }}
+    if: >-
+      github.workflow_ref == format('{0}/.github/workflows/kiosk-profile-benchmark.yml@{1}', github.repository, github.ref) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUSTUP_TOOLCHAIN: "1.99.1-x86_64-pc-windows-msvc"
+      BENCH_TARGET: x86_64-pc-windows-msvc
+      BENCH_TAURI: "2.10.0"
+      BENCH_PROFILE: ${{ inputs.profile }}
+      BENCH_CACHE_MODE: ${{ inputs.cache-mode }}
+      BENCH_ARTIFACT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.profile }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Initialize isolated build paths
+        run: |
+          if ($env:BENCH_PROFILE -cnotin @("dev", "release") -or
+              $env:BENCH_CACHE_MODE -cnotin @("cold", "warm")) {
+            throw "Unexpected benchmark profile or cache mode."
+          }
+          $root = Join-Path $env:RUNNER_TEMP kiosk-profile-262
+          if (Test-Path -LiteralPath $root) {
+            throw "Benchmark paths must start empty."
+          }
+          $paths = @{
+            BENCH_EVIDENCE = "$root/evidence"
+            BENCH_TRANSFER = "$root/transfer"
+            BENCH_CLI = "$root/cli"
+            CARGO_HOME = "$root/build/cargo-home"
+            CARGO_TARGET_DIR = "$root/build/target"
+            npm_config_cache = "$root/npm-cache"
+          }
+          foreach ($entry in $paths.GetEnumerator()) {
+            New-Item -ItemType Directory -Path $entry.Value | Out-Null
+            "$($entry.Key)=$($entry.Value)" >> $env:GITHUB_ENV
+          }
+          "requested=$env:BENCH_CACHE_MODE; status=unchecked" |
+            Set-Content -LiteralPath "$($paths.BENCH_EVIDENCE)/cache-status.txt"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.21.1"
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Install pinned Tauri CLI
+        run: |
+          npm.cmd install --prefix "$env:BENCH_CLI" --ignore-scripts --no-audit --no-fund --no-package-lock --save-exact "@tauri-apps/cli@$env:BENCH_TAURI"
+
+      - name: Record build inputs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $commit = git rev-parse HEAD
+          if ($commit -cne $env:GITHUB_SHA) {
+            throw "Checkout does not match the workflow revision."
+          }
+          $rust = @(rustc -vV)
+          $rust | Tee-Object -FilePath "$env:BENCH_EVIDENCE/rustc-vV.txt"
+          $rustRelease = $env:RUSTUP_TOOLCHAIN.Split('-')[0]
+          if ($rust -cnotcontains "release: $rustRelease" -or
+              $rust -cnotcontains "host: $env:BENCH_TARGET" -or
+              -not ($rust -cmatch '^commit-hash: 58cf8f9c3') -or
+              $rust -cnotcontains "commit-date: 2026-10-13") {
+            throw "Incompatible rustc identity. Expected release $rustRelease, host $env:BENCH_TARGET, commit prefix 58cf8f9c3 and commit date 2026-10-13. See rustc -vV output."
+          }
+          $tauri = & "$env:BENCH_CLI/node_modules/.bin/tauri.cmd" --version
+          $node = node --version
+          if ($tauri -cnotmatch " $([regex]::Escape($env:BENCH_TAURI))$" -or
+              $node -cne "v22.21.1" -or -not $env:ImageOS -or -not $env:ImageVersion) {
+            throw "Unexpected Node or Tauri CLI version or missing runner image metadata."
+          }
+          foreach ($name in @(
+            "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+            "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_BUILD_DIR"
+          )) {
+            if (Test-Path -LiteralPath "Env:$name") {
+              throw "Unexpected Cargo override: $name"
+            }
+          }
+          # Keep tracked inputs older than Cargo fingerprints in both checkouts.
+          $sourceTime = [DateTime]::new(2000, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+          foreach ($path in (git ls-files -- kiosk)) {
+            [IO.File]::SetLastWriteTimeUtc((Join-Path $env:GITHUB_WORKSPACE $path), $sourceTime)
+          }
+          $inputs = [ordered]@{
+            commit = $commit
+            profile = $env:BENCH_PROFILE
+            target = $env:BENCH_TARGET
+            workspace = $env:GITHUB_WORKSPACE
+            cargoHome = $env:CARGO_HOME
+            cargoTarget = $env:CARGO_TARGET_DIR
+            runnerImage = "$env:ImageOS/$env:ImageVersion"
+            runnerArch = $env:RUNNER_ARCH
+            rust = $rust
+            cargo = (cargo -V)
+            node = $node
+            tauri = $tauri
+            lockSha256 = (Get-FileHash kiosk/src-tauri/Cargo.lock).Hash
+            cargoConfigSha256 = (Get-FileHash kiosk/.cargo/config.toml).Hash
+          }
+          $inputs | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/build-inputs.json"
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-before-tests.txt"
+            throw "Tracked files differ before testing."
+          }
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors |
+            ConvertTo-Json | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cpu.json"
+          "Compiler-unit attribution incomplete pending review of Cargo/Tauri traces." |
+            Set-Content -LiteralPath "$env:BENCH_EVIDENCE/attribution-status.txt"
+
+      - name: Verify empty Cargo paths
+        run: |
+          foreach ($path in @($env:CARGO_HOME, $env:CARGO_TARGET_DIR)) {
+            if (Get-ChildItem -LiteralPath $path -Force) {
+              throw "Build path is already populated: $path"
+            }
+          }
+          $status = if ($env:BENCH_CACHE_MODE -eq "cold") {
+            "requested=cold; status=miss; no restore attempted"
+          } else {
+            "requested=warm; status=unavailable until exact snapshot downloads"
+          }
+          $status | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cache-status.txt"
+
+      - name: Download exact cold snapshot
+        if: inputs.cache-mode == 'warm'
+        uses: actions/download-artifact@v4
+        with:
+          name: kiosk-262-cache-${{ env.BENCH_ARTIFACT_ID }}
+          path: ${{ env.BENCH_TRANSFER }}
+
+      - name: Validate and extract warm snapshot
+        if: inputs.cache-mode == 'warm'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          "requested=warm; status=invalid until snapshot validates and extracts" |
+            Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cache-status.txt"
+          $seed = (Get-FileHash "$env:BENCH_TRANSFER/build-inputs.json").Hash
+          $current = (Get-FileHash "$env:BENCH_EVIDENCE/build-inputs.json").Hash
+          if ($seed -cne $current) {
+            throw "Cold snapshot build inputs differ from this job."
+          }
+          $archive = "$env:BENCH_TRANSFER/cargo-cache.tar.gz"
+          $expectedHash = Get-Content -LiteralPath "$env:BENCH_TRANSFER/cargo-cache.sha256"
+          if ((Get-FileHash -LiteralPath $archive).Hash -cne $expectedHash) {
+            throw "Cold snapshot archive checksum mismatch."
+          }
+          tar.exe -xf "$archive" -C (Split-Path -Parent $env:CARGO_TARGET_DIR)
+          $release = "$env:CARGO_TARGET_DIR/$env:BENCH_TARGET/release"
+          $testDir = if ($env:BENCH_PROFILE -eq "dev") { "debug" } else { "release" }
+          if (-not (Test-Path -LiteralPath "$env:CARGO_HOME/registry" -PathType Container) -or
+              -not (Test-Path -LiteralPath "$env:CARGO_TARGET_DIR/$env:BENCH_TARGET/$testDir/.fingerprint" -PathType Container) -or
+              -not (Test-Path -LiteralPath "$release/vikes-match-clock.exe" -PathType Leaf)) {
+            throw "Cold snapshot is missing expected Cargo outputs."
+          }
+          "requested=warm; status=hit; seed=$env:BENCH_ARTIFACT_ID; sha256=$expectedHash" |
+            Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cache-status.txt"
+
+      - name: Test connectivity probe
+        run: node --test kiosk/scripts/probe.test.cjs *> "$env:BENCH_EVIDENCE/probe.log"
+
+      - name: Test kiosk
+        working-directory: kiosk/src-tauri
+        run: |
+          $profileArgs = @()
+          if ($env:BENCH_PROFILE -eq "release") {
+            $profileArgs = @("--release")
+          }
+          cargo test --locked @profileArgs --target "$env:BENCH_TARGET" --features custom-protocol -vv -- --format pretty *> "$env:BENCH_EVIDENCE/rust-tests.log"
+
+      - name: Record Rust test outcomes
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $lines = (Select-String -LiteralPath "$env:BENCH_EVIDENCE/rust-tests.log" -Pattern '^\s*test (?:.+ \.\.\. (?:ok|FAILED|ignored)(?:,.*)?|result: .+)$').Line
+          if (-not ($lines -match '^\s*test .+ \.\.\. ok$')) {
+            throw "No individual passing Rust test outcomes were captured."
+          }
+          $lines | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/rust-test-outcomes.txt"
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-after-tests.txt"
+            throw "Tracked files differ after testing, before packaging."
+          }
+
+      - name: Build Tauri installers
+        working-directory: kiosk
+        run: |
+          $release = "$env:CARGO_TARGET_DIR/$env:BENCH_TARGET/release"
+          foreach ($directory in @("bundle", "wix", "nsis")) {
+            if (Test-Path -LiteralPath "$release/$directory") {
+              throw "Found leftover packaging output: $directory"
+            }
+          }
+          & "$env:BENCH_CLI/node_modules/.bin/tauri.cmd" build --target "$env:BENCH_TARGET" --features custom-protocol --verbose -- --locked -vv *> "$env:BENCH_EVIDENCE/tauri.log"
+
+      - name: Verify static Visual C++ runtime
+        run: |
+          $binary = "$env:CARGO_TARGET_DIR/$env:BENCH_TARGET/release/vikes-match-clock.exe"
+          ./kiosk/scripts/check-windows-runtime.ps1 -BinaryPath "$binary" *> "$env:BENCH_EVIDENCE/runtime.log"
+
+      - name: Record installer outputs
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $release = "$env:CARGO_TARGET_DIR/$env:BENCH_TARGET/release"
+          $msi = @(Get-ChildItem -LiteralPath "$release/bundle/msi" -File -Filter "*.msi")
+          $nsis = @(Get-ChildItem -LiteralPath "$release/bundle/nsis" -File -Filter "*-setup.exe")
+          if ($msi.Count -ne 1 -or $nsis.Count -ne 1) {
+            throw "Expected one MSI and one NSIS installer."
+          }
+          $binary = Get-Item -LiteralPath "$release/vikes-match-clock.exe"
+          $outputs = foreach ($file in @($msi[0], $nsis[0], $binary)) {
+            if ($file.Length -eq 0) {
+              throw "Empty build output: $($file.Name)"
+            }
+            [ordered]@{
+              name = $file.Name
+              bytes = $file.Length
+              sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash
+            }
+          }
+          $outputs | ConvertTo-Json | Set-Content -LiteralPath "$env:BENCH_EVIDENCE/outputs.json"
+          $manifest = 'kiosk/src-tauri/Cargo.toml'
+          $expected = git rev-parse "HEAD:$manifest"
+          $actual = git hash-object --no-filters -- $manifest
+          "expected=$expected; actual=$actual" | Tee-Object -FilePath "$env:BENCH_EVIDENCE/manifest-blob.txt"
+          if ($actual -cne $expected) {
+            throw "Packaged Cargo manifest bytes do not match the tested revision."
+          }
+          $tracked = @(git status --porcelain=v1 --untracked-files=no)
+          if ($tracked.Count) {
+            $tracked | Tee-Object -FilePath "$env:BENCH_EVIDENCE/dirty-after-packaging.txt"
+            git diff --numstat HEAD -- | Tee-Object -FilePath "$env:BENCH_EVIDENCE/changed-line-counts.txt"
+            throw "Benchmark modified tracked source."
+          }
+
+      - name: Archive cold Cargo cache
+        if: inputs.cache-mode == 'cold'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # PAX retains subsecond timestamps for Cargo fingerprint checks.
+          $archive = "$env:BENCH_TRANSFER/cargo-cache.tar.gz"
+          $release = "target/$env:BENCH_TARGET/release"
+          $tarArgs = @(
+            "--format", "pax", "-czf", $archive, "-C", (Split-Path -Parent $env:CARGO_TARGET_DIR)
+            "--exclude", "$release/bundle", "--exclude", "$release/wix", "--exclude", "$release/nsis"
+            "cargo-home/registry", "target"
+          )
+          tar.exe @tarArgs
+          $hash = (Get-FileHash -LiteralPath $archive).Hash
+          $hash | Set-Content -LiteralPath "$env:BENCH_TRANSFER/cargo-cache.sha256"
+          Copy-Item -LiteralPath "$env:BENCH_EVIDENCE/build-inputs.json" -Destination "$env:BENCH_TRANSFER"
+          "seed=$env:BENCH_ARTIFACT_ID; sha256=$hash; bytes=$((Get-Item -LiteralPath $archive).Length)" |
+            Set-Content -LiteralPath "$env:BENCH_EVIDENCE/cache-snapshot.txt"
+
+      - name: Save cold snapshot for this run
+        if: inputs.cache-mode == 'cold'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-262-cache-${{ env.BENCH_ARTIFACT_ID }}
+          path: ${{ env.BENCH_TRANSFER }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload benchmark evidence
+        if: always() && env.BENCH_EVIDENCE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-262-evidence-${{ inputs.cache-mode }}-${{ env.BENCH_ARTIFACT_ID }}
+          path: ${{ env.BENCH_EVIDENCE }}
+          if-no-files-found: error
+          retention-days: 3

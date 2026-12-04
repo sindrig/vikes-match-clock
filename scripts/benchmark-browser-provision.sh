@@ -80,11 +80,7 @@ run_e2e() (
       sleep 1
     done
   ' || { cat "$VIKES_BENCH_DIR/vite.log"; return 1; }
-  local selection=()
-  if [[ ${DIAGNOSE_SESSION:-false} == true ]]; then
-    selection=(e2e/stale-session.spec.ts --retries=0)
-  fi
-  measure "Clock Playwright suite" timeout 10m pnpm e2e "${selection[@]}" \
+  measure "Clock Playwright suite" timeout 10m pnpm e2e \
     --reporter="${PWD%/*}/scripts/benchmark-browser-playwright-reporter.mjs"
 )
 
@@ -220,7 +216,6 @@ runtime_env() {
   local work=$1 node_dir=$2 jdk_dir=$3 browsers=$4
   runtime=(
     /usr/bin/env -i CI=true LANG=C.UTF-8 TZ=UTC
-    "DIAGNOSE_SESSION=${DIAGNOSE_SESSION:-false}"
     "HOME=$work/home"
     "PATH=$work/bin:$node_dir/bin:$jdk_dir/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     "JAVA_HOME=$jdk_dir" "VIKES_BENCH_DIR=$work"
@@ -239,7 +234,7 @@ case "$BENCHMARK_VARIANT" in
       # Give the test processes loopback and no route off the VM.
       exec sudo unshare --net -- bash -ec '
         ip link set lo up
-        exec setpriv --reuid "$1" --regid "$2" --init-groups -- "${@:3}"
+        exec setpriv --reuid "$1" --regid "$2" --clear-groups --no-new-privs -- "${@:3}"
       ' _ "$(id -u)" "$(id -g)" "${runtime[@]}"
     fi
     exec "${runtime[@]}"

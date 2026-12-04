@@ -2,11 +2,11 @@ name: Benchmark Clock browser provisioning
 
 on:
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      diagnose_session:
-        type: boolean
-        default: false
+  pull_request:
+    paths:
+      - .github/workflows/benchmark-browser-provision.yml
+      - scripts/benchmark-browser-*
+      - scripts/check-benchmark-jdk.sh
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ defaults:
 
 jobs:
   measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     name: Browser benchmark (${{ matrix.variant }})
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -24,10 +25,9 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        variant: ${{ fromJSON(inputs.diagnose_session && '["ubuntu-install"]' || '["ubuntu-install","playwright-image"]') }}
+        variant: [ubuntu-install, playwright-image]
     env:
       BENCHMARK_VARIANT: ${{ matrix.variant }}
-      DIAGNOSE_SESSION: ${{ inputs.diagnose_session && 'true' || 'false' }}
       # linux/amd64 manifest for the v1.57.0-noble tag.
       BENCHMARK_IMAGE: mcr.microsoft.com/playwright@sha256:8fb7af3bb488c51364d6554876a8eddf377736608327dbdf4177b4901faf7bc9
     steps:
@@ -60,14 +60,13 @@ jobs:
         run: bash scripts/benchmark-browser-provision.sh first
 
       - name: Warm provisioning repeat
-        if: ${{ !inputs.diagnose_session }}
         run: bash scripts/benchmark-browser-provision.sh warm
 
       - name: Save bounded benchmark evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: browser-${{ inputs.diagnose_session && 'diagnostic' || 'benchmark' }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          name: browser-benchmark-${{ github.run_attempt }}-${{ matrix.variant }}
           path: ${{ runner.temp }}/clock-browser-benchmark/evidence/*.json
           if-no-files-found: error
           retention-days: 7
@@ -75,7 +74,7 @@ jobs:
   compare:
     name: Compare browser benchmark pair
     needs: measure
-    if: ${{ !cancelled() && !inputs.diagnose_session }}
+    if: ${{ !cancelled() && needs.measure.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -86,6 +85,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.23.4"
+
+      - name: Test the evidence comparator
+        run: timeout --signal=KILL 90s node --test scripts/benchmark-browser-evidence.test.mjs
 
       - uses: actions/download-artifact@v4
         with:

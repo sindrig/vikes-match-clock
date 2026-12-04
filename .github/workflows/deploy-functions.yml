@@ -33,7 +33,7 @@ jobs:
         working-directory: ./functions
         run: npm test
 
-      - uses: w9jds/setup-firebase@main
+      - uses: w9jds/setup-firebase@869785322147e6a53d463a55db0a5af1b4ce4ba6
         with:
           # v15 applies the source-defined v2 callable `invoker` policy to the
           # backing Cloud Run service on every deploy.
