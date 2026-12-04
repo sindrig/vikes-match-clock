@@ -110,44 +110,6 @@ REST API for Icelandic football data. Requires `API_KEY` header on all requests.
 
 **Lambda Deployment**: Lambda Web Adapter (LWA) runs `run.sh` which starts uvicorn serving `app.main:app`. The LWA layer translates Lambda events to HTTP requests. No Mangum needed.
 
-## Lambda runtime source manifest
-
-From the repository root, generate the #236 source manifest with Python 3.12
-and local Git. Pass a local tree-ish to inspect another snapshot. For staged
-changes, pass the tree ID printed by `git write-tree`.
-
-```bash
-python3 clock-api/v3/runtime-source-manifest.py
-```
-
-The default snapshot is `HEAD`. The manifest reads Git blob bytes and Git
-modes from the selected tree, so working-tree edits, untracked files and local
-caches are outside its input. It covers every tracked regular file under
-`app/`, plus `run.sh` and `requirements.txt`. The launcher, runtime requirements
-and `app/main.py` must be present. Listed modes are Git's `100644` and `100755`.
-
-Known development paths are `tests/`, `AGENTS.md`, `.python-version`,
-`pyproject.toml`, `requirements-dev.txt`, `export-openapi.py`, `openapi.json`
-and the manifest tool itself. Unknown tracked paths and nonregular Git entries
-in `clock-api/v3/` fail with an error. `requirements.txt` accepts direct numeric
-`name==version` pins, blank lines and whole-line comments. Additional install
-inputs, such as requirement includes and local packages, require a boundary
-review. Review the boundary whenever the launcher or app begins importing or
-reading repository files outside `app/`.
-
-Each JSON entry records an API-relative path, Git mode and SHA-256 of the blob.
-The fingerprint is SHA-256 over the compact JSON containing `schema` and the
-path-sorted `files` list, with sorted keys and ASCII escaping. Its scope is
-runtime source only. Resolved transitive dependencies, the build image, final
-ZIP bytes and deployed identity require separate evidence. The fingerprint
-provides no authorization to skip packaging or deployment.
-
-Run the focused tests from the repository root with Git and Python alone:
-
-```bash
-python3 -m unittest discover -s clock-api/v3/tests -p test_runtime_source_manifest.py
-```
-
 ## Development
 
 Schema export, health and mocked tests require no AWS credentials. Live

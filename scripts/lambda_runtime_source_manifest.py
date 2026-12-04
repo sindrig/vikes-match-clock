@@ -17,7 +17,6 @@ EXCLUDED = {
     'openapi.json',
     'pyproject.toml',
     'requirements-dev.txt',
-    'runtime-source-manifest.py',
 }
 REQUIREMENT_PIN = re.compile(
     r'[A-Za-z0-9][A-Za-z0-9_.-]*==[0-9]+(?:\.[0-9]+)*'

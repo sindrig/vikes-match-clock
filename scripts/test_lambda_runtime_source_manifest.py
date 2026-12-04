@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'runtime-source-manifest.py'
+SCRIPT = Path(__file__).resolve().with_name('lambda_runtime_source_manifest.py')
 LAUNCHER = b'#!/bin/bash\nexec python -m uvicorn app.main:app\n'
 
 

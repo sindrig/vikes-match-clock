@@ -167,8 +167,10 @@ jobs:
       - name: Run Python tests
         run: cd clock-api/v3 && python -m pytest tests/ -v
 
-      - name: Report Lambda runtime source manifest for tested revision
-        run: timeout --signal=KILL 90s python clock-api/v3/runtime-source-manifest.py "$GITHUB_SHA"
+      - name: Test and report Lambda runtime source manifest for tested revision
+        run: |
+          timeout --signal=KILL 90s python -m unittest discover -s scripts -p test_lambda_runtime_source_manifest.py -v
+          timeout --signal=KILL 90s python scripts/lambda_runtime_source_manifest.py "$GITHUB_SHA"
 
       - name: Lint
         working-directory: ./clock
