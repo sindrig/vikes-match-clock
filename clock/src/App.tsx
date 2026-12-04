@@ -234,7 +234,7 @@ function App() {
   // Presence reporting (with per-display error diagnostics) lives in the
   // DisplayDiagnosticsProvider that wraps the whole app tree below; screens
   // report their renderer errors through that context.
-  const presencePrefix = isAuthenticated ? "" : listenPrefix;
+  const presencePrefix = auth.isLoaded && auth.isEmpty ? listenPrefix : "";
   const displayKind =
     displayTarget?.kind === "perimeter" ? "perimeter" : "scoreboard";
 

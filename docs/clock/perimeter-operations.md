@@ -94,19 +94,28 @@ connectivity for physical brightness.
 
 ## Storage CORS
 
-**Storage CORS (one-time bucket configuration)**: unlike `<img>` tags elsewhere
-in the app, the perimeter media loader downloads via `fetch()` into Cache
-Storage (`cache.ts`), which the browser blocks with
-"Cross-Origin Request Blocked … CORS header ‘Access-Control-Allow-Origin’
-missing" unless the bucket's CORS configuration allows the display origin. The
-Firebase-created buckets have no CORS configuration by default. Apply
-`scripts/storage-cors.json` with `scripts/set-storage-cors.sh` (requires
-`gcloud` authenticated with `storage.buckets.update` on both projects); it
-allows `GET`/`HEAD` from `klukka.irdn.is`, `staging-klukka.irdn.is`, and the
-localhost ports 3000 and 8000. Other local ports (such as 4500) are not
-in the committed allowlist. This is a separately authorized bucket operation,
-not frontend setup. Inspect the actual [CORS config](../../scripts/storage-cors.json)
-and [operator helper](../../scripts/set-storage-cors.sh) before changing anything.
+The perimeter media loader uses `fetch()` to download media into Cache Storage.
+The bucket's CORS policy must allow the display origin or the browser will
+block the response. The [tracked policy](../../scripts/storage-cors.json) allows
+`GET` and `HEAD` from `https://klukka.irdn.is`, `https://staging-klukka.irdn.is`,
+`http://localhost:3000` and `http://localhost:8000`.
+
+This bucket operation requires separate authorization. Authenticate `gcloud`
+with `storage.buckets.update` on the selected bucket. The
+[helper](../../scripts/set-storage-cors.sh) requires exactly one explicit
+environment. Each command applies the tracked policy to its corresponding
+bucket.
+
+| Environment | Command                                 | Bucket                                        |
+| ----------- | --------------------------------------- | --------------------------------------------- |
+| Staging     | `./scripts/set-storage-cors.sh staging` | `gs://vikes-match-clock-staging.appspot.com`  |
+| Production  | `./scripts/set-storage-cors.sh prod`    | `gs://vikes-match-clock-firebase.appspot.com` |
+
+After applying the policy, run the `gcloud storage buckets describe` command
+printed for that bucket with an identity that has `storage.buckets.get`.
+Compare the returned CORS settings with the tracked policy, including the
+display origin printed by the helper. This metadata check requires no object
+URL or download token.
 
 ## Compare saved Storage release records
 
