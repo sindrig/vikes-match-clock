@@ -10,6 +10,8 @@ initializeExecutionToken();
 
 const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const baseURL = `http://localhost:${port}`;
+const artifactDir = process.env.PLAYWRIGHT_ARTIFACT_DIR;
+const reportDir = artifactDir || "test-results";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -18,7 +20,20 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   // Bespoke suites and global rules overlays still require one browser worker.
   workers: 1,
-  reporter: "html",
+  outputDir: artifactDir ? `${artifactDir}/captures` : "test-results",
+  // Keep retry attempts and final outcomes in machine-readable reports.
+  reporter: [
+    ["list"],
+    [
+      "html",
+      {
+        open: "never",
+        outputFolder: artifactDir ? `${artifactDir}/html` : "playwright-report",
+      },
+    ],
+    ["json", { outputFile: `${reportDir}/results.json` }],
+    ["junit", { outputFile: `${reportDir}/junit.xml` }],
+  ],
   use: {
     baseURL,
     trace: "on-first-retry",
@@ -27,7 +42,13 @@ export default defineConfig({
   },
   projects: [
     {
+      name: "emulators",
+      testMatch: /emulator\.setup\.ts$/,
+      retries: 0,
+    },
+    {
       name: "chromium",
+      dependencies: ["emulators"],
       use: { ...devices["Desktop Chrome"] },
     },
   ],

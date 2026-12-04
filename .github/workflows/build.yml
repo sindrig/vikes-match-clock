@@ -13,46 +13,122 @@ permissions:
 
 jobs:
   build-clock:
-    # The locked Playwright version supports Noble but not Ubuntu 26.04.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
+      inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
+    # Keep the runner on a release supported by the locked Playwright version.
     runs-on: ubuntu-24.04
+    env:
+      FIREBASE_CLI_VERSION: "15.34.2"
+      PLAYWRIGHT_CI_DIR: test-results/ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Report advisory change scope for this revision
+        env:
+          PYTHONPATH: .github/scripts
+        run: |
+          test -z "$(git status --porcelain)"
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from gateway_scope import classify
+          from kiosk_scope_adapter import classify_kiosk_checkout
+
+          event = os.environ['GITHUB_EVENT_NAME']
+          path = Path(os.environ['GITHUB_EVENT_PATH'])
+          sha = os.environ['GITHUB_SHA']
+          gateway, reason = classify(event, path, sha)
+          kiosk = classify_kiosk_checkout(event, path, sha, checkout=Path.cwd())
+          print(f'{sha}: gateway={gateway} ({reason}); kiosk={kiosk.scope}')
+          PY
+
+      - name: Test gateway and kiosk change scope
+        working-directory: .github/scripts
+        run: timeout --signal=KILL 90s python3 -B -m unittest -v test_gateway_scope test_kiosk_scope test_kiosk_scope_adapter
 
       - name: Install Node.js
         uses: actions/setup-node@v3
         with:
           node-version: 22
 
+      - name: Install frozen gateway dependencies
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test "$(node -p 'require("./package.json").packageManager')" = 'pnpm@12.16.1'
+          test "$(corepack pnpm --version)" = '12.16.1'
+          corepack pnpm install --frozen-lockfile
+
+      - name: Run gateway tests with loopback only
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test -n "$(find tests -type f -name '*.test.js' -print -quit)"
+          sudo -- /usr/bin/unshare --net -- /bin/bash -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
+              /usr/bin/env -i HOME="$3" PATH="$4" COREPACK_HOME="$5" \
+              COREPACK_ENABLE_NETWORK=0 CI=true "$6" pnpm test
+          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$COREPACK_HOME" "$(command -v corepack)"
+
+      - name: Test explicit Storage CORS target selection with a stub CLI
+        run: timeout --signal=KILL 90s node --test scripts/set-storage-cors.test.mjs
+
       - uses: pnpm/action-setup@v4
         name: Install pnpm
         id: pnpm-install
         with:
-          version: 10
+          version: "10.34.9"
           run_install: false
 
       - name: Get pnpm store directory
         id: pnpm-cache
+        working-directory: ./clock
         shell: bash
         run: |
-          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+          store_path=$(pnpm store path)
+          node_version=$(node --version)
+          pnpm_version=$(pnpm --version)
+          {
+            echo "STORE_PATH=$store_path"
+            echo "NODE_VERSION=$node_version"
+            echo "PNPM_VERSION=$pnpm_version"
+          } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
+        id: clock-store
         name: Setup pnpm cache
         with:
           path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: pnpm-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            pnpm-${{ runner.os }}-
+          key: clock-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-cache.outputs.NODE_VERSION }}-${{ steps.pnpm-cache.outputs.PNPM_VERSION }}-${{ hashFiles('clock/pnpm-lock.yaml') }}
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
+        id: emulator-cache
         name: Cache Firebase emulator binaries
         with:
           path: ~/.cache/firebase/emulators
-          key: firebase-emulators-${{ runner.os }}
+          key: firebase-emulators-${{ runner.os }}-${{ runner.arch }}-${{ env.FIREBASE_CLI_VERSION }}
 
       - name: Install dependencies
         working-directory: ./clock
-        run: pnpm i
+        run: |
+          pnpm install --frozen-lockfile
+          git diff --exit-code HEAD -- package.json pnpm-lock.yaml
+
+      - name: Record dependency cache outcomes
+        env:
+          CLOCK_HIT: ${{ steps.clock-store.outputs.cache-hit }}
+          EMULATOR_HIT: ${{ steps.emulator-cache.outputs.cache-hit }}
+        run: printf 'Clock store exact hit=%s; emulator binaries exact hit=%s\n' "${CLOCK_HIT:-false}" "${EMULATOR_HIT:-false}"
 
       - name: Install Playwright browsers
         working-directory: ./clock
@@ -65,6 +141,22 @@ jobs:
 
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
+
+      - name: Test frontend inventory and served-byte comparisons offline
+        working-directory: scripts
+        run: |
+          timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
+
+      - name: Test manual root publication with local command stubs
+        working-directory: scripts
+        run: timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
+
+      - name: Check root publication preserves destination-only objects
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s scripts -p test_root_upload_policy.py -v
+          python -m unittest discover -s scripts -p test_frontend_terraform_plan.py -v
 
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
@@ -90,6 +182,11 @@ jobs:
         working-directory: ./clock
         run: pnpm build
 
+      - name: Record frontend manifests from the built files
+        run: |
+          timeout --signal=KILL 90s python scripts/inventory_frontend_release.py --build clock/build
+          timeout --signal=KILL 90s python scripts/verify_frontend_release.py manifest --build clock/build --environment staging --source "$GITHUB_SHA"
+
       - name: Run unit tests with coverage
         working-directory: ./clock
         run: pnpm test:coverage
@@ -109,7 +206,7 @@ jobs:
           java-version: "21"
 
       - name: Install Firebase CLI
-        run: npm install -g firebase-tools
+        run: npm install -g "firebase-tools@$FIREBASE_CLI_VERSION"
 
       - name: Build Cloud Functions
         working-directory: ./functions
@@ -121,25 +218,23 @@ jobs:
           echo $! > /tmp/emulator.pid
 
       - name: Wait for Firebase Emulator
-        run: |
-          wait_port() {
-            echo "Waiting for $2 on port $1..."
-            timeout 120 bash -c "until curl -s -o /dev/null http://127.0.0.1:$1; do sleep 1; done" || {
-              echo "=== $2 failed to become ready. Full emulator log: ==="
-              cat /tmp/emulator.log
-              exit 1
-            }
-            echo "$2 is ready"
-          }
-          wait_port 9000 "Database emulator"
-          wait_port 9099 "Auth emulator"
-          wait_port 9199 "Storage emulator"
+        working-directory: ./clock
+        env:
+          PLAYWRIGHT_ARTIFACT_DIR: ${{ env.PLAYWRIGHT_CI_DIR }}/emulator-readiness
+          VITE_USE_EMULATOR: "true"
+        run: pnpm exec playwright test --project=emulators
 
-      - name: Run Firebase Realtime Database rules tests
+      - name: Run Firebase Database and Storage rules tests
         working-directory: ./functions
         env:
           RUN_RULES_TESTS: "true"
-        run: npm exec vitest run src/__tests__/audit-rules.test.ts src/__tests__/perimeter-overlay-rules.test.ts src/__tests__/scorer-storage-rules.test.ts
+        # The suites share local emulator state with the browser tests below.
+        run: >-
+          npm exec -- vitest run --maxWorkers=1 --no-file-parallelism
+          src/__tests__/audit-rules.test.ts
+          src/__tests__/perimeter-overlay-rules.test.ts
+          src/__tests__/scorer-storage-rules.test.ts
+          src/__tests__/storage-rules.test.ts
 
       - name: Start Vite dev server
         working-directory: ./clock
@@ -155,11 +250,11 @@ jobs:
 
       - name: Run e2e tests
         working-directory: ./clock
-        run: pnpm e2e --reporter=list
+        run: pnpm e2e
         timeout-minutes: 10
         env:
           VITE_USE_EMULATOR: "true"
-          TEST_CREDENTIALS: ${{ secrets.TEST_CREDENTIALS }}
+          PLAYWRIGHT_ARTIFACT_DIR: ${{ env.PLAYWRIGHT_CI_DIR }}/full-e2e
 
       - name: Stop Vite dev server
         if: always()
@@ -169,26 +264,58 @@ jobs:
         if: always()
         run: kill $(cat /tmp/emulator.pid) 2>/dev/null || true
 
+      - name: Check reports from both Playwright phases
+        working-directory: ./clock
+        run: |
+          for phase in emulator-readiness full-e2e; do
+            for report in html/index.html results.json junit.xml; do
+              test -s "$PLAYWRIGHT_CI_DIR/$phase/$report" || { echo "Missing $phase/$report"; exit 1; }
+            done
+          done
+
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: playwright-report
-          path: |
-            clock/playwright-report/
-            clock/test-results/
+          name: playwright-report-${{ github.run_attempt }}
+          path: clock/${{ env.PLAYWRIGHT_CI_DIR }}/
           retention-days: 30
 
       - name: Print emulator logs on failure
         if: failure()
         run: cat /tmp/emulator.log || true
 
+      - name: Record the tree digest before artifact upload
+        id: release-tree
+        run: |
+          digest=$(python -B scripts/clock_build_inventory.py --build clock/build --print-sha256)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+
       - name: Upload build artifact
+        id: clock-upload
         uses: actions/upload-artifact@v4
         with:
           name: clock-build
           path: clock/build/
           retention-days: 1
+
+      - name: Verify the uploaded Clock build by artifact ID
+        uses: ./.github/actions/download-clock-build
+        with:
+          artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
+          revision: ${{ github.sha }}
+          inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
+
+      - name: Check that a different tree digest is rejected
+        env:
+          TREE_SHA: ${{ steps.release-tree.outputs.sha256 }}
+        run: |
+          wrong=$(printf '%064d' 0)
+          status=0
+          message=$(python -B scripts/clock_build_inventory.py --build ./build --expect-sha256="$wrong" 2>&1) || status=$?
+          test "$status" = 1
+          test "$message" = "Clock build tree digest mismatch: expected $wrong, computed $TREE_SHA"
+          echo "$message"
 
   deploy-prod:
     runs-on: ubuntu-latest
@@ -222,9 +349,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/prod
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -234,12 +359,12 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Production
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
@@ -296,9 +421,7 @@ jobs:
       - name: Terraform Apply
         working-directory: ./infra/staging
         timeout-minutes: 15
-        run: |
-          terraform init -backend=true
-          terraform apply -auto-approve
+        run: bash ../../scripts/plan-frontend-infra.sh
 
       - name: Get Terraform outputs
         id: tf-outputs
@@ -308,12 +431,12 @@ jobs:
           echo "cloudfront_distribution_id=$(terraform output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
 
       - name: Deploy to Staging
-        uses: reggionick/s3-deploy@v4
+        uses: reggionick/s3-deploy@04c48f45adfd7a34c66348cf9cd1b6cd117cc467 # v4
         with:
           folder: ./build
           bucket: ${{ steps.tf-outputs.outputs.frontend_bucket }}
           bucket-region: eu-west-1
-          delete-removed: true
+          delete-removed: false
           private: true
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
@@ -356,6 +479,47 @@ jobs:
       firebase_project: vikes-match-clock-staging
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
+  verify-published-frontend:
+    needs: [build-clock, deploy-prod, deploy-staging, deploy-functions, deploy-functions-staging]
+    if: >-
+      ${{ !cancelled() && needs.build-clock.result == 'success' &&
+          ((needs.deploy-prod.result == 'success' && needs.deploy-functions.result == 'success') ||
+           (needs.deploy-staging.result == 'success' && needs.deploy-functions-staging.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TARGET: ${{ needs.deploy-prod.result == 'success' && 'production' || 'staging' }}
+      ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with:
+          artifact_id: ${{ env.ARTIFACT_ID }}
+          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
+          revision: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.34.9"
+      - name: Prepare pinned Chromium
+        working-directory: ./clock
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Compare the served frontend with this run's artifact
+        run: python -B scripts/verify_frontend_release.py verify --environment "$TARGET" --build ./build --source "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID/$GITHUB_SHA"
+      - name: Check anonymous display selection, login form and API health
+        working-directory: ./clock
+        run: timeout --signal=KILL 90s node tests/published-frontend-smoke.mjs "$TARGET"
 
   notify:
     runs-on: ubuntu-latest

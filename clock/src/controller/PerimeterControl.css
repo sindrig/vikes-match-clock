@@ -776,6 +776,18 @@
   padding: 8px 12px;
 }
 
+.perimeter-preview-modal .perimeter-display-reports-stale > summary {
+  cursor: pointer;
+  color: #666;
+  font-size: 13px;
+}
+
+.perimeter-preview-modal
+  .perimeter-display-reports-stale
+  > .perimeter-display-report {
+  margin-top: 8px;
+}
+
 .perimeter-preview-modal .perimeter-display-report {
   display: flex;
   flex-direction: column;
@@ -845,4 +857,5 @@
 
 .perimeter-preview-modal .perimeter-display-report-time {
   color: #888;
+  overflow-wrap: anywhere;
 }
