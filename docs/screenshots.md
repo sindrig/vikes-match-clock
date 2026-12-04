@@ -60,11 +60,12 @@ Reference the resulting timestamped URL in the PR:
 ```
 
 Use a fresh timestamp for every capture because CloudFront caches paths.
-The manual [staging procedure](../.opencode/skills/deploy-staging/SKILL.md)
-excludes `pr-images/*` from its root deletion; CI's root deployment has
-`delete-removed: true` without that exclusion, so persistence is not guaranteed.
-Root deployments can also remove staging subpath bundles. Shared subpaths are
-not separate Firebase environments or browser-storage origins.
+The CI root uploader preserves destination-only objects, including `pr-images/`,
+older hashed assets and staging subpath bundles. The manual root publisher
+copies only files in its local build inventory. Neither provides a backup:
+matching object keys can still be overwritten. A manual subpath deployment
+can replace its own prefix. Shared subpaths use the same Firebase environment
+and browser-storage origin.
 
 OpenCode users must restart their OpenCode session after pulling changed skill
 guidance so the session loads the update. No configuration/schema change is
