@@ -11,6 +11,7 @@ vi.mock("../contexts/FirebaseStateContext", () => ({
   useController: vi.fn(),
   useView: vi.fn(),
   useListeners: vi.fn(),
+  usePerimeter: () => ({ getServerTime: Date.now }),
   useVenueMetadataStatus: () => ({
     status: { phase: "ready" },
     retry: vi.fn(),
