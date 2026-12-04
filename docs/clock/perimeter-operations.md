@@ -116,3 +116,25 @@ printed for that bucket with an identity that has `storage.buckets.get`.
 Compare the returned CORS settings with the tracked policy, including the
 display origin printed by the helper. This metadata check requires no object
 URL or download token.
+
+## Compare saved Storage release records
+
+From the repository root, compare two previously saved Firebase Rules v1 JSON
+responses with the policy at a validated commit:
+
+```sh
+python3 scripts/verify_storage_release.py \
+  --target staging --checkout /path/to/validated/checkout \
+  --revision "$VALIDATED_COMMIT_SHA" \
+  --release /path/to/bucket-release.json --ruleset /path/to/named-ruleset.json
+```
+
+Use `staging` or `prod`. Supply the bucket-specific `Release` returned by
+`projects.releases.get` and the `Ruleset` returned by `projects.rulesets.get`
+for that release's `rulesetName`. Keep the capture times and provenance with
+the records. The checkout's `HEAD` must match the full validated commit SHA.
+
+`saved-records-match` means the release names the selected bucket, points to
+the supplied ruleset, and its single `storage.rules` file matches the committed
+policy byte for byte. The verifier runs offline. It does not establish whether
+the records are authentic or whether that policy is currently enforced.

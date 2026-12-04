@@ -139,6 +139,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test offline Storage release verifier
+        working-directory: scripts
+        run: timeout --signal=KILL 90s python -m unittest -v test_verify_storage_release
+
+      - name: Check Firebase release workflow ordering
+        run: |
+          python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s scripts -p test_firebase_workflows.py -v
+          python -m unittest discover -s scripts -p test_release_outcome.py -v
+
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
 
@@ -371,21 +381,21 @@ jobs:
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
 
-      - uses: w9jds/setup-firebase@main
+      - uses: w9jds/setup-firebase@869785322147e6a53d463a55db0a5af1b4ce4ba6
         with:
           tools-version: 11.9.0
           firebase_token: ${{ secrets.FIREBASE_TOKEN }}
+
+      - name: Deploy database rules
+        run: firebase deploy --only database -P vikes-match-clock-firebase --token $FIREBASE_TOKEN
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
       - name: Restart all screens
         run: |
           for baseKey in vikinni vikuti safamyriuti hasteinsvollur kopavogsvollur krvollur meistaravellir; do
             firebase -P vikes-match-clock-firebase database:set /states/$baseKey/controller/refreshToken -f -d '"'$(uuidgen)'"' --token $FIREBASE_TOKEN
           done
-
-      - name: Deploy database rules
-        run: firebase deploy --only database -P vikes-match-clock-firebase --token $FIREBASE_TOKEN
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-staging:
     runs-on: ubuntu-latest
@@ -395,7 +405,8 @@ jobs:
       cancel-in-progress: false
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     permissions:
       id-token: write
       contents: read
@@ -443,6 +454,16 @@ jobs:
           dist-id: ${{ steps.tf-outputs.outputs.cloudfront_distribution_id }}
           invalidation: index.html
 
+      - uses: w9jds/setup-firebase@869785322147e6a53d463a55db0a5af1b4ce4ba6
+        with:
+          tools-version: 11.9.0
+          firebase_token: ${{ secrets.FIREBASE_TOKEN }}
+
+      - name: Deploy database rules
+        run: firebase deploy --only database -P vikes-match-clock-staging --token $FIREBASE_TOKEN
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
       - name: Comment on PR with staging URL
         uses: actions/github-script@v7
         with:
@@ -453,16 +474,6 @@ jobs:
               repo: context.repo.repo,
               body: 'Deployed to staging: https://staging-klukka.irdn.is'
             })
-
-      - uses: w9jds/setup-firebase@main
-        with:
-          tools-version: 11.9.0
-          firebase_token: ${{ secrets.FIREBASE_TOKEN }}
-
-      - name: Deploy database rules
-        run: firebase deploy --only database -P vikes-match-clock-staging --token $FIREBASE_TOKEN
-        env:
-          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-functions:
     if: github.ref == 'refs/heads/master'
@@ -475,7 +486,8 @@ jobs:
   deploy-functions-staging:
     if: |
       github.event_name == 'pull_request' &&
-      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy')
+      contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-staging
@@ -532,12 +544,21 @@ jobs:
       - deploy-staging
       - deploy-functions
       - deploy-functions-staging
+      - verify-published-frontend
     steps:
       - uses: actions/checkout@v2
 
-      - name: Set error color
-        if: needs.build-clock.result != 'success'
-        run: echo "SLACK_COLOR=#FF0000" >> $GITHUB_ENV
+      - name: Summarize selected release and validation outcomes
+        id: outcome
+        env:
+          RELEASE_TARGET: >-
+            ${{ github.ref == 'refs/heads/master' && 'Production' ||
+                (github.event_name == 'pull_request' &&
+                 contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
+                 (github.event.action != 'labeled' || github.event.label.name == 'sandbox-deploy')) && 'Staging' ||
+                'validation-only' }}
+          RELEASE_RESULTS: ${{ toJSON(needs) }}
+        run: python3 -IB scripts/release_outcome.py
 
       - name: Slack Notification
         uses: rtCamp/action-slack-notify@v2
@@ -546,4 +567,6 @@ jobs:
           SLACK_USERNAME: Vikes matchclock
           SLACK_ICON_EMOJI: ":vikes:"
           SLACK_TITLE: Vikes github actions run
+          SLACK_COLOR: ${{ steps.outcome.outputs.color }}
+          SLACK_MESSAGE: ${{ steps.outcome.outputs.message }}
           SLACK_FOOTER: "Eurovikes"
