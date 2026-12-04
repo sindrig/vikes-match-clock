@@ -1,0 +1,53 @@
+name: Prepare clock
+description: Install the Clock toolchain and dependencies and generate from the tracked API contract
+runs:
+  using: composite
+  steps:
+    - name: Install Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: Install pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: "10.34.9"
+        run_install: false
+
+    - name: Get Clock toolchain versions and pnpm store directory
+      id: pnpm-cache
+      working-directory: ./clock
+      shell: bash
+      run: |
+        store_path=$(pnpm store path)
+        node_version=$(node --version)
+        pnpm_version=$(pnpm --version)
+        {
+          echo "STORE_PATH=$store_path"
+          echo "NODE_VERSION=$node_version"
+          echo "PNPM_VERSION=$pnpm_version"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Setup pnpm cache
+      id: clock-store
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+        key: clock-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-cache.outputs.NODE_VERSION }}-${{ steps.pnpm-cache.outputs.PNPM_VERSION }}-${{ hashFiles('clock/pnpm-lock.yaml') }}
+
+    - name: Install dependencies
+      working-directory: ./clock
+      shell: bash
+      run: |
+        pnpm install --frozen-lockfile
+        git diff --exit-code HEAD -- package.json pnpm-lock.yaml
+
+    - name: Record dependency cache outcome
+      shell: bash
+      env:
+        CLOCK_HIT: ${{ steps.clock-store.outputs.cache-hit }}
+      run: printf 'Clock store exact hit=%s\n' "${CLOCK_HIT:-false}"
+
+    - name: Generate TypeScript client
+      shell: bash
+      run: make generate-ts-client

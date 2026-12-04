@@ -12,167 +12,53 @@ permissions:
   contents: read
 
 jobs:
-  build-clock:
+  api-contract:
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
-      actions: read
-    outputs:
-      artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
-      inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
-    # Keep the runner on a release supported by the locked Playwright version.
-    runs-on: ubuntu-24.04
-    env:
-      FIREBASE_CLI_VERSION: "15.34.2"
-      PLAYWRIGHT_CI_DIR: test-results/ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      - name: Report advisory change scope for this revision
-        env:
-          PYTHONPATH: .github/scripts
-        run: |
-          test -z "$(git status --porcelain)"
-          python3 -B - <<'PY'
-          import os
-          from pathlib import Path
-          from gateway_scope import classify
-          from kiosk_scope_adapter import classify_kiosk_checkout
-
-          event = os.environ['GITHUB_EVENT_NAME']
-          path = Path(os.environ['GITHUB_EVENT_PATH'])
-          sha = os.environ['GITHUB_SHA']
-          gateway, reason = classify(event, path, sha)
-          kiosk = classify_kiosk_checkout(event, path, sha, checkout=Path.cwd())
-          print(f'{sha}: gateway={gateway} ({reason}); kiosk={kiosk.scope}')
-          PY
-
-      - name: Test gateway and kiosk change scope
-        working-directory: .github/scripts
-        run: timeout --signal=KILL 90s python3 -B -m unittest -v test_gateway_scope test_kiosk_scope test_kiosk_scope_adapter
 
       - name: Install Node.js
         uses: actions/setup-node@v3
         with:
           node-version: 22
 
-      - name: Install frozen gateway dependencies
-        working-directory: ./perimeter-control
-        env:
-          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
-        run: |
-          test "$(node -p 'require("./package.json").packageManager')" = 'pnpm@12.16.1'
-          test "$(corepack pnpm --version)" = '12.16.1'
-          corepack pnpm install --frozen-lockfile
-
-      - name: Run gateway tests with loopback only
-        working-directory: ./perimeter-control
-        env:
-          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
-        run: |
-          test -n "$(find tests -type f -name '*.test.js' -print -quit)"
-          sudo -- /usr/bin/unshare --net -- /bin/bash -eu -c '
-            /usr/sbin/ip link set lo up
-            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
-              /usr/bin/env -i HOME="$3" PATH="$4" COREPACK_HOME="$5" \
-              COREPACK_ENABLE_NETWORK=0 CI=true "$6" pnpm test
-          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$COREPACK_HOME" "$(command -v corepack)"
+      - name: Validate aggregate decisions with fixture job results
+        run: node --test .github/scripts/clock-validation-gate.test.mjs
 
       - name: Test explicit Storage CORS target selection with a stub CLI
         run: timeout --signal=KILL 90s node --test scripts/set-storage-cors.test.mjs
-
-      - uses: pnpm/action-setup@v4
-        name: Install pnpm
-        id: pnpm-install
-        with:
-          version: "10.34.9"
-          run_install: false
-
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        working-directory: ./clock
-        shell: bash
-        run: |
-          store_path=$(pnpm store path)
-          node_version=$(node --version)
-          pnpm_version=$(pnpm --version)
-          {
-            echo "STORE_PATH=$store_path"
-            echo "NODE_VERSION=$node_version"
-            echo "PNPM_VERSION=$pnpm_version"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v4
-        id: clock-store
-        name: Setup pnpm cache
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: clock-pnpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-cache.outputs.NODE_VERSION }}-${{ steps.pnpm-cache.outputs.PNPM_VERSION }}-${{ hashFiles('clock/pnpm-lock.yaml') }}
-
-      - uses: actions/cache@v4
-        id: emulator-cache
-        name: Cache Firebase emulator binaries
-        with:
-          path: ~/.cache/firebase/emulators
-          key: firebase-emulators-${{ runner.os }}-${{ runner.arch }}-${{ env.FIREBASE_CLI_VERSION }}
-
-      - name: Install dependencies
-        working-directory: ./clock
-        run: |
-          pnpm install --frozen-lockfile
-          git diff --exit-code HEAD -- package.json pnpm-lock.yaml
-
-      - name: Record dependency cache outcomes
-        env:
-          CLOCK_HIT: ${{ steps.clock-store.outputs.cache-hit }}
-          EMULATOR_HIT: ${{ steps.emulator-cache.outputs.cache-hit }}
-        run: printf 'Clock store exact hit=%s; emulator binaries exact hit=%s\n' "${CLOCK_HIT:-false}" "${EMULATOR_HIT:-false}"
-
-      - name: Install Playwright browsers
-        working-directory: ./clock
-        run: pnpm exec playwright install --with-deps chromium
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Test offline Storage release verifier
-        working-directory: scripts
-        run: timeout --signal=KILL 90s python -m unittest -v test_verify_storage_release
-
-      - name: Check Firebase release workflow ordering
-        run: |
-          python -m pip install PyYAML==6.0.3
-          python -m unittest discover -s scripts -p test_firebase_workflows.py -v
-          python -m unittest discover -s scripts -p test_release_outcome.py -v
-
       - name: Install Python dependencies
         run: pip install -r clock-api/v3/requirements.txt -r clock-api/v3/requirements-dev.txt
 
-      - name: Test frontend inventory and served-byte comparisons offline
-        working-directory: scripts
-        run: |
-          timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
-          timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
-
-      - name: Test manual root publication with local command stubs
-        working-directory: scripts
-        run: timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
-
-      - name: Check root publication preserves destination-only objects
+      - name: Check release consumers use the gated build before mutation
         run: |
           python -m pip install PyYAML==6.0.3
+          python -m unittest discover -s .github/scripts -p test_release_preflight.py -v
+          python -m unittest discover -s scripts -p test_firebase_workflows.py -v
+          python -m unittest discover -s scripts -p test_release_outcome.py -v
           python -m unittest discover -s scripts -p test_root_upload_policy.py -v
           python -m unittest discover -s scripts -p test_frontend_terraform_plan.py -v
 
+      - name: Check release tooling offline
+        working-directory: scripts
+        run: |
+          timeout --signal=KILL 90s python -m unittest -v test_verify_storage_release
+          timeout --signal=KILL 90s python -m unittest -v test_inventory_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_verify_frontend_release
+          timeout --signal=KILL 90s python -m unittest -v test_deploy_prod
+
       - name: Check API spec freshness
         run: make generate-api-spec && git diff --exit-code clock-api/v3/openapi.json
-
-      - name: Generate TypeScript client
-        run: make generate-ts-client
 
       - name: Run Python tests
         run: cd clock-api/v3 && python -m pytest tests/ -v
@@ -182,34 +68,105 @@ jobs:
           timeout --signal=KILL 90s python -m unittest discover -s scripts -p test_lambda_runtime_source_manifest.py -v
           timeout --signal=KILL 90s python scripts/lambda_runtime_source_manifest.py "$GITHUB_SHA"
 
-      - name: Lint
-        working-directory: ./clock
-        run: pnpm lint
-
-      - name: Format
-        working-directory: ./clock
-        run: pnpm format-check
-
-      - name: Build
-        working-directory: ./clock
-        run: pnpm build
-
-      - name: Record frontend manifests from the built files
-        run: |
-          timeout --signal=KILL 90s python scripts/inventory_frontend_release.py --build clock/build
-          timeout --signal=KILL 90s python scripts/verify_frontend_release.py manifest --build clock/build --environment staging --source "$GITHUB_SHA"
-
+  unit-coverage:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      coverage_id: ${{ steps.upload.outputs.artifact-id }}
+      coverage_sha256: ${{ steps.digest.outputs.sha256 }}
+      coverage_json_sha256: ${{ steps.digest.outputs.json_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
       - name: Run unit tests with coverage
         working-directory: ./clock
         run: pnpm test:coverage
 
+      - name: Record both coverage report digests
+        id: digest
+        run: |
+          cd clock/coverage
+          test -s cobertura-coverage.xml
+          test -s coverage-final.json
+          echo "sha256=$(sha256sum cobertura-coverage.xml | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "json_sha256=$(sha256sum coverage-final.json | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload coverage report
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: clock-coverage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            clock/coverage/cobertura-coverage.xml
+            clock/coverage/coverage-final.json
+          if-no-files-found: error
+          retention-days: 7
+
+  report-coverage:
+    needs: unit-coverage
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate coverage identity
+        env:
+          COVERAGE_ID: ${{ needs.unit-coverage.outputs.coverage_id }}
+        run: '[[ "$COVERAGE_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.unit-coverage.outputs.coverage_id }}
+          merge-multiple: true
+          path: clock/coverage
+      - name: Verify coverage report bytes
+        env:
+          EXPECTED: ${{ needs.unit-coverage.outputs.coverage_sha256 }}
+          EXPECTED_JSON: ${{ needs.unit-coverage.outputs.coverage_json_sha256 }}
+        working-directory: clock/coverage
+        run: |
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ && "$EXPECTED_JSON" =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" cobertura-coverage.xml "$EXPECTED_JSON" coverage-final.json | sha256sum --check
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: ./clock/coverage/cobertura-coverage.xml
+          files: ./clock/coverage/coverage-final.json,./clock/coverage/cobertura-coverage.xml
+          disable_search: true
           flags: unittests
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  browser-rules:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      FIREBASE_CLI_VERSION: "15.34.2"
+      PLAYWRIGHT_CI_DIR: test-results/ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
+      - uses: actions/cache@v4
+        id: emulator-cache
+        name: Cache Firebase emulator binaries
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ runner.arch }}-${{ env.FIREBASE_CLI_VERSION }}
+
+      - name: Record emulator cache outcome
+        env:
+          EMULATOR_HIT: ${{ steps.emulator-cache.outputs.cache-hit }}
+        run: printf 'Emulator binaries exact hit=%s\n' "${EMULATOR_HIT:-false}"
+
+      - name: Install Playwright browsers
+        working-directory: ./clock
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -240,13 +197,10 @@ jobs:
         working-directory: ./functions
         env:
           RUN_RULES_TESTS: "true"
-        # The suites share local emulator state with the browser tests below.
         run: >-
           npm exec -- vitest run --maxWorkers=1 --no-file-parallelism
-          src/__tests__/audit-rules.test.ts
-          src/__tests__/perimeter-overlay-rules.test.ts
-          src/__tests__/scorer-storage-rules.test.ts
-          src/__tests__/storage-rules.test.ts
+          src/__tests__/audit-rules.test.ts src/__tests__/perimeter-overlay-rules.test.ts
+          src/__tests__/scorer-storage-rules.test.ts src/__tests__/storage-rules.test.ts
 
       - name: Start Vite dev server
         working-directory: ./clock
@@ -276,7 +230,7 @@ jobs:
         if: always()
         run: kill $(cat /tmp/emulator.pid) 2>/dev/null || true
 
-      - name: Check reports from both Playwright phases
+      - name: Require both Playwright phase reports
         working-directory: ./clock
         run: |
           for phase in emulator-readiness full-e2e; do
@@ -291,36 +245,150 @@ jobs:
         with:
           name: playwright-report-${{ github.run_attempt }}
           path: clock/${{ env.PLAYWRIGHT_CI_DIR }}/
+          if-no-files-found: error
           retention-days: 30
 
       - name: Print emulator logs on failure
         if: failure()
         run: cat /tmp/emulator.log || true
 
-      - name: Record the tree digest before artifact upload
-        id: release-tree
+  gateway-tests:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      decision: ${{ steps.scope.outputs.decision }}
+      revision: ${{ steps.scope.outputs.revision }}
+      outcome: ${{ steps.result.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify gateway inputs
+        id: scope
         run: |
-          digest=$(python -B scripts/clock_build_inventory.py --build clock/build --print-sha256)
-          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          test -z "$(git status --porcelain)"
+          python3 -B .github/scripts/gateway_scope.py
+      - name: Report advisory kiosk change scope
+        env:
+          PYTHONPATH: .github/scripts
+        run: |
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          from kiosk_scope_adapter import classify_kiosk_checkout
+          sha = os.environ['GITHUB_SHA']
+          scope = classify_kiosk_checkout(os.environ['GITHUB_EVENT_NAME'], Path(os.environ['GITHUB_EVENT_PATH']), sha, checkout=Path.cwd())
+          print(f'{sha}: kiosk={scope.scope}')
+          PY
+
+      - name: Test gateway and kiosk change scope
+        working-directory: .github/scripts
+        run: timeout --signal=KILL 90s python3 -B -m unittest -v test_gateway_scope test_kiosk_scope test_kiosk_scope_adapter
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.decision == 'run'
+        with:
+          node-version: '^22.12.0'
+      - name: Run selected gateway suite
+        id: tests
+        if: steps.scope.outputs.decision == 'run'
+        working-directory: ./perimeter-control
+        env:
+          COREPACK_HOME: ${{ runner.temp }}/gateway-corepack
+        run: |
+          test "$(node -p 'require("./package.json").packageManager')" = 'pnpm@12.16.1'
+          test "$(corepack pnpm --version)" = '12.16.1'
+          corepack pnpm install --frozen-lockfile
+          test -n "$(find tests -type f -name '*.test.js' -print -quit)"
+          sudo -- /usr/bin/unshare --net -- /bin/bash -eu -c '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs -- \
+              /usr/bin/env -i HOME="$3" PATH="$4" COREPACK_HOME="$5" COREPACK_ENABLE_NETWORK=0 CI=true "$6" pnpm test
+          ' bash "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$COREPACK_HOME" "$(command -v corepack)"
+      - name: Record gateway outcome
+        id: result
+        env:
+          DECISION: ${{ steps.scope.outputs.decision }}
+          REASON: ${{ steps.scope.outputs.reason }}
+          REVISION: ${{ steps.scope.outputs.revision }}
+          TEST_RESULT: ${{ steps.tests.outcome }}
+        run: |
+          test -n "$REASON"
+          test "$REVISION" = "$GITHUB_SHA"
+          case "$DECISION:$TEST_RESULT" in
+            run:success) outcome=passed ;;
+            skip:skipped) outcome=not-applicable ;;
+            *) exit 1 ;;
+          esac
+          echo "Gateway: $DECISION / $outcome for $REVISION ($REASON)"
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+
+  # Keep the build artifact private to the producer until every check passes.
+  static-build:
+    needs: [api-contract, unit-coverage, browser-rules, gateway-tests]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload-clock.outputs.artifact-digest }}
+      inventory_sha256: ${{ steps.inventory.outputs.digest }}
+      revision: ${{ steps.tested-checkout.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-clock
+      - name: Lint
+        working-directory: ./clock
+        run: pnpm lint
+      - name: Format
+        working-directory: ./clock
+        run: pnpm format-check
+      - name: Build
+        working-directory: ./clock
+        run: pnpm build
+
+      - name: Record tested checkout
+        id: tested-checkout
+        run: |
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Record the build tree digest
+        id: inventory
+        run: |
+          digest=$(python3 -B scripts/clock_build_inventory.py --build clock/build --print-sha256)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Record frontend manifests from the built files
+        run: |
+          timeout --signal=KILL 90s python3 -B scripts/inventory_frontend_release.py --build clock/build
+          timeout --signal=KILL 90s python3 -B scripts/verify_frontend_release.py manifest --build clock/build --environment staging --source "$GITHUB_SHA"
 
       - name: Upload build artifact
-        id: clock-upload
+        id: upload-clock
         uses: actions/upload-artifact@v4
         with:
           name: clock-build
           path: clock/build/
+          if-no-files-found: error
           retention-days: 1
 
       - name: Verify the uploaded Clock build by artifact ID
         uses: ./.github/actions/download-clock-build
         with:
-          artifact_id: ${{ steps.clock-upload.outputs.artifact-id }}
+          artifact_id: ${{ steps.upload-clock.outputs.artifact-id }}
           revision: ${{ github.sha }}
-          inventory_sha256: ${{ steps.release-tree.outputs.sha256 }}
+          inventory_sha256: ${{ steps.inventory.outputs.digest }}
 
       - name: Check that a different tree digest is rejected
         env:
-          TREE_SHA: ${{ steps.release-tree.outputs.sha256 }}
+          TREE_SHA: ${{ steps.inventory.outputs.digest }}
         run: |
           wrong=$(printf '%064d' 0)
           status=0
@@ -329,9 +397,89 @@ jobs:
           test "$message" = "Clock build tree digest mismatch: expected $wrong, computed $TREE_SHA"
           echo "$message"
 
+  build-clock:
+    name: build-clock
+    needs: [static-build, unit-coverage, api-contract, browser-rules, gateway-tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.gate.outputs.artifact_id }}
+      artifact_digest: ${{ steps.gate.outputs.artifact_digest }}
+      inventory_sha256: ${{ steps.gate.outputs.inventory_sha256 }}
+      revision: ${{ steps.gate.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require successful lanes and the tested producer revision
+        id: gate
+        env:
+          VALIDATION_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { appendFileSync } from 'node:fs';
+          import { validatedBuild } from './.github/scripts/clock-validation-gate.mjs';
+          const needs = JSON.parse(process.env.VALIDATION_RESULTS);
+          const {artifact_id, revision} = validatedBuild(needs, process.env.GITHUB_SHA);
+          const digest = needs['static-build'].outputs.artifact_digest;
+          if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) throw new Error('Missing build ZIP digest');
+          const tree = needs['static-build'].outputs.inventory_sha256;
+          if (typeof tree !== 'string' || !/^[0-9a-f]{64}$/.test(tree)) throw new Error('Missing build tree digest');
+          appendFileSync(process.env.GITHUB_OUTPUT, `inventory_sha256=${tree}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `artifact_id=${artifact_id}\nrevision=${revision}\nartifact_digest=${digest}\n`);
+          JS
+
+  verify-clock-handoff:
+    if: ${{ always() && github.event_name == 'pull_request' }}
+    needs: build-clock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify build outputs on a fresh runner
+        env:
+          BUILD_RESULT: ${{ needs.build-clock.result }}
+          REVISION: ${{ needs.build-clock.outputs.revision }}
+          ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+          ZIP_DIGEST: ${{ needs.build-clock.outputs.artifact_digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$BUILD_RESULT" = success
+          test "$REVISION" = "$GITHUB_SHA"
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ZIP_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          resource="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          gh api "$resource" | jq -e '
+            (.id | tostring) == env.ARTIFACT_ID and
+            (.workflow_run.id | tostring) == env.GITHUB_RUN_ID and
+            .name == "clock-build" and .expired == false and
+            .digest == ("sha256:" + env.ZIP_DIGEST)' >/dev/null
+          gh api "$resource/zip" > "$RUNNER_TEMP/clock-build.zip"
+          printf '%s  %s\n' "$ZIP_DIGEST" "$RUNNER_TEMP/clock-build.zip" | sha256sum --check
+          printf 'Verified run=%s revision=%s artifact=%s zip_sha256=%s\n' "$GITHUB_RUN_ID" "$REVISION" "$ARTIFACT_ID" "$ZIP_DIGEST"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - name: Exercise the release preflight on the gated artifact
+        uses: ./.github/actions/download-clock-build
+        with: &clock_artifact
+          artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+          revision: ${{ needs.build-clock.outputs.revision }}
+          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
+
   deploy-prod:
     runs-on: ubuntu-latest
-    needs: [build-clock]
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    needs: [build-clock, deploy-functions]
     concurrency:
       group: deploy-prod
       cancel-in-progress: false
@@ -339,13 +487,12 @@ jobs:
     env:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -399,7 +546,7 @@ jobs:
 
   deploy-staging:
     runs-on: ubuntu-latest
-    needs: [build-clock]
+    needs: [build-clock, deploy-functions-staging]
     concurrency:
       group: deploy-staging
       cancel-in-progress: false
@@ -411,14 +558,14 @@ jobs:
       id-token: write
       contents: read
       pull-requests: write
+      actions: read
     steps:
-      - uses: actions/checkout@v2
-
-      - name: Download build artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: clock-build
-          path: ./build
+          ref: ${{ needs.build-clock.outputs.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/download-clock-build
+        with: *clock_artifact
 
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -468,7 +615,7 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            github.rest.issues.createComment({
+            await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -476,14 +623,25 @@ jobs:
             })
 
   deploy-functions:
+    needs: build-clock
+    permissions:
+      actions: read
+      contents: read
     if: github.ref == 'refs/heads/master'
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-firebase
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
   deploy-functions-staging:
+    needs: build-clock
+    permissions:
+      actions: read
+      contents: read
     if: |
       github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'sandbox-deploy') &&
@@ -491,6 +649,9 @@ jobs:
     uses: ./.github/workflows/deploy-functions.yml
     with:
       firebase_project: vikes-match-clock-staging
+      artifact_id: ${{ needs.build-clock.outputs.artifact_id }}
+      revision: ${{ needs.build-clock.outputs.revision }}
+      inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
     secrets:
       FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
@@ -511,13 +672,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.build-clock.outputs.revision }}
           persist-credentials: false
       - uses: ./.github/actions/download-clock-build
-        with:
-          artifact_id: ${{ env.ARTIFACT_ID }}
-          inventory_sha256: ${{ needs.build-clock.outputs.inventory_sha256 }}
-          revision: ${{ github.sha }}
+        with: *clock_artifact
       - uses: actions/setup-node@v4
         with:
           node-version: 22

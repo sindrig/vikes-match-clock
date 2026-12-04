@@ -7,6 +7,18 @@ on:
         required: true
         type: string
         description: "Firebase project alias (e.g. vikes-match-clock-firebase)"
+      artifact_id:
+        required: true
+        type: string
+        description: Immutable Clock build artifact ID from build-clock
+      revision:
+        required: true
+        type: string
+        description: Checkout revision from build-clock
+      inventory_sha256:
+        required: true
+        type: string
+        description: Clock release-tree inventory SHA-256 from build-clock
     secrets:
       FIREBASE_TOKEN:
         required: true
@@ -16,6 +28,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/download-clock-build
+        with:
+          artifact_id: ${{ inputs.artifact_id }}
+          revision: ${{ inputs.revision }}
+          inventory_sha256: ${{ inputs.inventory_sha256 }}
 
       - uses: actions/setup-node@v4
         with:

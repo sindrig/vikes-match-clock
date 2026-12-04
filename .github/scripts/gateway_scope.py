@@ -6,6 +6,8 @@ from pathlib import Path
 from scope_git import read_local_diff, split_diff_paths
 
 EXACT_PATHS = {
+    b".github/scripts/clock-validation-gate.mjs",
+    b".github/scripts/clock-validation-gate.test.mjs",
     b".github/scripts/gateway_scope.py",
     b".github/scripts/scope_git.py",
     b".github/scripts/test_gateway_scope.py",

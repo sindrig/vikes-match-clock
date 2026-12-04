@@ -26,6 +26,8 @@ class GatewayScopeTests(unittest.TestCase):
             b"clock/src/lib/autoBrightness.spec.ts",
             b".npmrc",
             b".github/workflows/build.yml",
+            b".github/scripts/clock-validation-gate.mjs",
+            b".github/scripts/clock-validation-gate.test.mjs",
             b".github/scripts/gateway_scope.py",
             b".github/scripts/scope_git.py",
             b".github/scripts/test_gateway_scope.py",
