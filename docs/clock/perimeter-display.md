@@ -138,8 +138,8 @@ path, so diagnostics ride along on each screen's existing presence record —
 no new writable path, no shared-state writes, and the display remains
 read-only.
 
-**Data**: `presence/{location}/{connectionId}` (one record per connected
-screen, auto-removed by `onDisconnect().remove()`):
+**Data**: `presence/{location}/{connectionId}` (one record per Firebase
+connection, not per physical output):
 
 ```json
 {
@@ -162,10 +162,17 @@ window.screen.height`.
   re-reports immediately) and merged into the live record whenever the error
   changes; a null error removes both fields (screen reports healthy). Error
   text is truncated to 300 chars.
-- `lastHeartbeat` is a `serverTimestamp()` refreshed once per minute while
-  connected; a stale heartbeat (>3 min) flags a wedged browser tab even when
-  the presence record is still connected. A screen that disconnects
-  (crash/power loss/network drop) simply disappears from the list.
+- `lastHeartbeat` is a `serverTimestamp()` set on connect and refreshed once
+  per minute. Records without a heartbeat use `connectedAt` for the same
+  three-minute startup allowance. Older heartbeat-less clients can no longer
+  prove they are responding; their records are not deleted based on age alone.
+- The writer waits for Firebase to acknowledge `onDisconnect().remove()`
+  before publishing. On disconnect or unmount, it also queues deletion of
+  its exact retired key after any pending writes to that key. On a reconnect
+  within the same page, RTDB can replay a write whose acknowledgement was lost;
+  the queued deletion follows that replay. A new connection uses a different
+  key. An error acknowledgement retires the attempt and lets the next heartbeat
+  interval retry registration with the latest diagnostics.
 
 **Display side** — `App.tsx` wraps the whole app tree in
 `DisplayDiagnosticsProvider` (`contexts/DisplayDiagnosticsContext.tsx`), which
@@ -193,15 +200,15 @@ oversized **videos** cannot be downscaled per frame, so they keep
 skip-and-report behavior with the "Re-export the asset at a smaller size"
 message.
 
-**Admin side** — `hooks/useScreenReports.ts` subscribes to
-`presence/{listenPrefix}` and returns validated entries sorted by label.
-`controller/PerimeterDisplayReports.tsx` renders the **Skjáarvillur (jaðarskjáir)**
-panel at the top of the web-venue ad-layout board (standalone page and modal):
-one row per connected perimeter screen with label, resolution, a status badge
-(`Villa` red / `Ósvöruð` orange on stale heartbeat / `Í lagi` green), the error
-text with its time, and a warning when **zero** perimeter screens are
-connected (often the real cause of a stuck deck). Styles live in
-`PerimeterControl.css` under `.perimeter-display-reports*`.
+**Operator views** — the venue selector and scoreboard controller indicator
+count responding sessions across both display kinds. **Skjáarvillur
+(jaðarskjáir)** counts responding perimeter sessions only. Both use validated
+presence records and the same three-minute cutoff against the estimated server
+clock, refreshed every 30 seconds even without a new Firebase snapshot. A
+responding row shows `Í lagi` or its current `Villa`. Older rows are grouped
+under collapsed `Ósvöruð` details with a dated last signal and any last-reported
+error. If none are responding, the panel shows a warning and the most recent
+last signal, if known. Identical browser labels do not merge live sessions.
 
 **Rules** (`firebase-rules.json`): presence writes stay `true` per connection;
 explicit `.validate` rules were added for the optional fields (`displayKind`,
@@ -209,10 +216,16 @@ explicit `.validate` rules were added for the optional fields (`displayKind`,
 `lastHeartbeat` numbers). Child-level rules only apply when the child exists,
 so clearing a field via a `null` update is allowed.
 
-**Known tradeoff**: diagnostics persist only while the screen process is
-alive and connected. True crash-surviving error history would need a trusted
-writer (e.g. a Cloud Function DB trigger copying errors into
-`perimeter/{location}/displayErrors`); that is deliberately out of scope.
+**Existing stale records**: read the affected venue's `presence/{location}`
+twice, more than one heartbeat interval apart, and compare full timestamps and
+raw connection IDs. If necessary, correlate `connectedAt` with the
+`perimeter.restart-displays` audit entries or the kiosk restart log. A stale
+heartbeat means the browser stopped reporting; it does not establish that its
+socket closed. Remove only individually verified retired IDs using a trusted
+conditional write that still matches the inspected record. Do not delete a
+venue's whole presence node, delete by label, or infer retirement from an old
+`connectedAt` on a heartbeat-less client. The UI excludes stale rows without
+editing them on read. Presence is not a durable error history.
 
 ## Web Perimeter Player & Substitution Band
 

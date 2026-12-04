@@ -89,6 +89,12 @@ Reusable module that creates:
 
 ## Applying Changes
 
+CI uses a saved plan for frontend releases. If its only change would remove
+the SSE-C block on the environment's existing access-log bucket, it reports
+that drift and leaves the bucket and state unchanged. A mixed plan containing
+that log encryption change stops release for infrastructure review. See
+[`plan-frontend-infra.sh`](../scripts/plan-frontend-infra.sh).
+
 These are infrastructure mutation steps for an explicitly authorized operator,
 not checkout/bootstrap or a response to missing credentials. For local AWS
 loaders and access retrieval, see [the environment contract](../docs/environment.md#manual-aws-staging-operations).
