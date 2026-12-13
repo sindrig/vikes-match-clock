@@ -314,7 +314,10 @@ function App() {
       url.replace(/[()'"\\]/g, (ch) => `\\${ch}`);
 
     const style: React.CSSProperties = {
-      ...getBackground(isBlackedOut ? "Blackout" : background),
+      ...getBackground(
+        isBlackedOut ? "Blackout" : background,
+        effectiveTheme.backgroundImage ? undefined : listenPrefix,
+      ),
       // Theme background image overrides the background selector when set
       ...(effectiveTheme.backgroundImage && !isBlackedOut
         ? {

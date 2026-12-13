@@ -6,6 +6,7 @@ import backgroundELImage from "./images/background_el.png";
 import backgroundConfImage1 from "./images/kop-back1.png";
 import backgroundConfImage2 from "./images/kop-back2.png";
 import backgroundConfImage3 from "./images/kop-back3.png";
+import safamyriBackgroundImage from "./images/safamyri-festive.svg";
 
 export const THUMB_VP = {
   height: 50,
@@ -41,6 +42,8 @@ const defaultBackground = "Vikes 2024";
 export interface BackgroundStyle {
   backgroundImage?: string;
   backgroundColor?: string;
+  backgroundPosition?: string;
+  backgroundSize?: string;
 }
 
 export const BACKGROUNDS: Record<string, BackgroundStyle> = {
@@ -89,8 +92,26 @@ export const BACKGROUNDS: Record<string, BackgroundStyle> = {
   },
 };
 
-export const getBackground = (key: string): BackgroundStyle =>
-  BACKGROUNDS[key] ?? BACKGROUNDS[defaultBackground]!;
+const safamyriBackground: BackgroundStyle = {
+  backgroundImage: `url("${safamyriBackgroundImage}")`,
+  backgroundColor: "#100810",
+  backgroundPosition: "center",
+  backgroundSize: "cover",
+};
+
+export const getBackground = (
+  key: string,
+  listenPrefix?: string,
+): BackgroundStyle => {
+  const selected = BACKGROUNDS[key];
+  if (
+    listenPrefix === "safamyriuti" &&
+    (key === defaultBackground || !selected)
+  ) {
+    return safamyriBackground;
+  }
+  return selected ?? BACKGROUNDS[defaultBackground]!;
+};
 
 export const DEFAULT_BACKGROUND = defaultBackground;
 
