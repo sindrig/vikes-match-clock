@@ -122,10 +122,6 @@ Each theme can have a custom `backgroundImage` URL that overrides the default ba
 
 - When `effectiveTheme.backgroundImage` is set and the display is not blacked out, it overrides `getBackground()` with `backgroundImage: url(...)`, `backgroundSize: cover`, `backgroundPosition: center`
 - The `--theme-background-image` CSS var is only emitted when the URL is non-empty
-- On Safamýri úti (`safamyriuti`), the `Vikes 2024` default uses a festive
-  backdrop designed for the 384 × 288 display. The selected idle crest renders
-  over the artwork, and the clock area stays dark. Other background choices
-  and theme image overrides are still available.
 
 **Advanced tab** (`ThemeEditor.tsx`):
 
