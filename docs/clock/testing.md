@@ -263,6 +263,14 @@ One worker is the default everywhere. No two-worker safety, sharding/report
 aggregation, repeated performance result or complete deployment gate is claimed.
 Keep #232 open for that follow-up.
 
+`queue-intents.spec.ts` requires `VITE_USE_EMULATOR=true` before installing
+rules. Its fixed synthetic account can survive a worker restart. Only a signup
+HTTP 400 with `error.message` exactly `EMAIL_EXISTS` permits one password
+sign-in. Both Auth requests use loopback, reject redirects and have a five-second
+limit each. Setup checks the returned email and UID before seeding grants.
+Failures identify the Auth method, path and available status without logging
+credentials or response bodies.
+
 Playback's eight serial cases now allocate case-owned LocalFixture venues,
 account and a distinct ungranted denial destination, including retries and worker
 restarts. Query input, browser storage, legacy tuple writer, raw reads and negative
