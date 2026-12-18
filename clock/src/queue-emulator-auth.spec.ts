@@ -40,7 +40,7 @@ describe("queue fixture Auth setup", () => {
     post.mockResolvedValueOnce(json(exists, 400));
     post.mockResolvedValueOnce(json(account));
     await expect(authenticate(post)).resolves.toBe(account.localId);
-    expect(post.mock.calls.map(([url]) => String(url))).toEqual(
+    expect(post.mock.calls.map(([url]) => url)).toEqual(
       ["signUp", "signInWithPassword"].map(
         (action) => `http://127.0.0.1:9099${path}${action}?key=test-api-key`,
       ),
