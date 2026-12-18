@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+
 import { minimalPerimeterDisplay } from "../src/lib/venue.fixtures";
 import type { ControllerState, Asset, Player } from "../src/types";
+import { requireEmulatorSelection } from "./fixtures/local-fixture";
+import { queueEmulatorUid } from "./fixtures/queue-auth";
 
 test.describe.configure({ mode: "default", timeout: 60000 });
 const ns = "vikes-match-clock-test";
@@ -470,29 +473,11 @@ async function requestPlaylists(page: Page, ids: string[]) {
 }
 
 test.beforeAll(async () => {
+  requireEmulatorSelection();
   // Explicitly load/read rules in the actual app namespace, then exercise SDK denials.
   await rest("PUT", ".settings/rules", rules);
   expect(await rest("GET", ".settings/rules")).toEqual(rules);
-  let response = await fetch(
-    "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=test-api-key",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, returnSecureToken: true }),
-    },
-  );
-  if (!response.ok) {
-    response = await fetch(
-      "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=test-api-key",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, returnSecureToken: true }),
-      },
-    );
-  }
-  expect(response.ok).toBe(true);
-  uid = ((await response.json()) as { localId: string }).localId;
+  uid = await queueEmulatorUid(email, password);
   for (const path of [
     "players/10.png",
     "players/11.png",
