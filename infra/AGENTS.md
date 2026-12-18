@@ -49,6 +49,15 @@ keys in those jobs. This claim is specific to CI: local operators use separately
 approved AWS credentials, and the legacy `devpod-creds` stack creates a static
 IAM access key. Firebase deployment authentication is separate.
 
+In [Clock CI](../.github/workflows/build.yml), each frontend job holds its
+environment lock through upload, database rules and a public byte check against
+the downloaded build. A failed or timed-out check of `/`, `/index.html` or a
+direct hashed JS/CSS reference stops the production refresh writes or staging
+URL comment. Publication and rules may already be live. Inspect the failing
+step's report before recovery. A separate runner checks the published build,
+browser and API after successful deployment. Neither check confirms every CDN
+edge or whether stadium clients actually refreshed.
+
 | Role                    | Assumable By                                      | Purpose                |
 | ----------------------- | ------------------------------------------------- | ---------------------- |
 | `github-master-deploy`  | `sindrig/vikes-match-clock:ref:refs/heads/master` | Production deployments |

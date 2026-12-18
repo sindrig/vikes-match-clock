@@ -538,6 +538,15 @@ jobs:
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
 
+      - name: Verify published bytes before screen refresh
+        env:
+          ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+        run: >-
+          env -i PATH="$PATH" timeout --signal=KILL 90s
+          python -IB scripts/verify_frontend_release.py verify
+          --environment production --build ./build
+          --source "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID/$GITHUB_SHA"
+
       - name: Restart all screens
         run: |
           for baseKey in vikinni vikuti safamyriuti hasteinsvollur kopavogsvollur krvollur meistaravellir; do
@@ -610,6 +619,15 @@ jobs:
         run: firebase deploy --only database -P vikes-match-clock-staging --token $FIREBASE_TOKEN
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+
+      - name: Verify published bytes before staging comment
+        env:
+          ARTIFACT_ID: ${{ needs.build-clock.outputs.artifact_id }}
+        run: >-
+          env -i PATH="$PATH" timeout --signal=KILL 90s
+          python -IB scripts/verify_frontend_release.py verify
+          --environment staging --build ./build
+          --source "$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$ARTIFACT_ID/$GITHUB_SHA"
 
       - name: Comment on PR with staging URL
         uses: actions/github-script@v7
