@@ -8,7 +8,7 @@
 #   - Terraform installed
 #   - pnpm installed
 #   - Firebase CLI installed and logged in (`firebase login`)
-#   - Linux with Python 3.10+ for local release inventory and GNU timeout
+#   - Linux with Python 3.10+, GNU timeout and curl with HTTPS support
 #
 # Usage:
 #   ./scripts/deploy-prod.sh            # full deploy from master
@@ -49,6 +49,7 @@ command -v pnpm      >/dev/null 2>&1 || die "pnpm not found"
 command -v firebase  >/dev/null 2>&1 || die "firebase CLI not found"
 command -v python3   >/dev/null 2>&1 || die "python3 not found (3.10+ required)"
 command -v timeout   >/dev/null 2>&1 || die "GNU timeout not found"
+command -v curl      >/dev/null 2>&1 || die "curl not found"
 
 if [[ "$SKIP_CHECKS" == false ]]; then
   CURRENT_BRANCH="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
@@ -85,6 +86,13 @@ source "$REPO_ROOT/scripts/frontend-root-publication.sh"
 log "Checking the production root build inventory..."
 RELEASE_FILES="$(root_release_files "$REPO_ROOT/scripts" "$BUILD_DIR")" \
   || die "Could not admit the production build for publication"
+
+# Pin the entry and its direct assets before the first upload. HEAD alone
+# doesn't identify the bytes of a local build, especially with --skip-checks.
+SOURCE="manual/$(git -C "$REPO_ROOT" rev-parse --verify HEAD)/skip-checks=$SKIP_CHECKS"
+VERIFIER="$REPO_ROOT/scripts/verify_frontend_release.py"
+TARGET=(--environment production --build "$BUILD_DIR" --source "$SOURCE")
+MANIFEST="$(env -i PATH="$PATH" python3 -IB "$VERIFIER" manifest "${TARGET[@]}")"
 
 # ── Terraform outputs ─────────────────────────────────────────────────
 
@@ -123,6 +131,11 @@ timeout --kill-after=5s 12m aws cloudfront wait invalidation-completed \
   --distribution-id "$CF_DISTRIBUTION_ID" \
   --id "$INVALIDATION_ID"
 log "Invalidation complete"
+
+log "Checking published production bytes against the pre-upload manifest..."
+env -i PATH="$PATH" timeout --signal=KILL 90s python3 -IB "$VERIFIER" verify \
+  "${TARGET[@]}" --expected-manifest-json "$MANIFEST" \
+  || die "Publication may be live. Verification failed; no screen refresh requested."
 
 # ── Refresh stadium screens ──────────────────────────────────────────
 
