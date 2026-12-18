@@ -87,6 +87,16 @@ describe("queue fixture Auth setup", () => {
     expect(post).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a non-object response from sign-in", async () => {
+    const post = vi.fn<typeof fetch>();
+    post.mockResolvedValueOnce(json(exists, 400));
+    post.mockResolvedValueOnce(json([account]));
+    await expect(authenticate(post)).rejects.toMatchObject({
+      message: `${label}signInWithPassword: HTTP 200: invalid response`,
+    });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { status: 400, body: exists },
     { status: 403, body: { error: password } },

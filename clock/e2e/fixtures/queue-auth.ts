@@ -1,8 +1,10 @@
-import {
-  assertLocalFixtureUrl,
-  record,
-  requireEmulatorSelection,
-} from "./local-fixture";
+// Keep this fixed-account flow independent of the worker-owned LocalFixture.
+const authOrigin = "http://127.0.0.1:9099";
+const accounts = "/identitytoolkit.googleapis.com/v1/accounts:";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 
 export async function queueEmulatorUid(
   email: string,
@@ -10,10 +12,11 @@ export async function queueEmulatorUid(
   transport: typeof fetch = fetch,
 ): Promise<string> {
   async function post(action: "signUp" | "signInWithPassword") {
-    requireEmulatorSelection();
-    const path = `/identitytoolkit.googleapis.com/v1/accounts:${action}`;
-    const url = `http://127.0.0.1:9099${path}?key=test-api-key`;
-    assertLocalFixtureUrl(url);
+    if (process.env.VITE_USE_EMULATOR !== "true") {
+      throw new Error("Queue fixture Auth requires VITE_USE_EMULATOR=true.");
+    }
+    const path = `${accounts}${action}`;
+    const url = `${authOrigin}${path}?key=test-api-key`;
     const label = `Queue fixture Auth POST ${path}`;
     let response: Response;
     try {
@@ -32,24 +35,21 @@ export async function queueEmulatorUid(
     if (status !== 200 && !(action === "signUp" && status === 400)) {
       throw new Error(context);
     }
+    let body: unknown;
     try {
-      const body = record(await response.json());
-      return { status, context, body };
+      body = await response.json();
     } catch {
       throw new Error(`${context}: invalid response`);
     }
+    if (!isRecord(body)) throw new Error(`${context}: invalid response`);
+    return { status, context, body };
   }
 
   // A restarted Playwright worker can encounter the same synthetic account.
   let result = await post("signUp");
   if (result.status === 400) {
     const { error } = result.body;
-    if (
-      typeof error !== "object" ||
-      error === null ||
-      !("message" in error) ||
-      error.message !== "EMAIL_EXISTS"
-    ) {
+    if (!isRecord(error) || error.message !== "EMAIL_EXISTS") {
       throw new Error(result.context);
     }
     result = await post("signInWithPassword");
