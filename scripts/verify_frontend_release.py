@@ -356,6 +356,10 @@ def main():
         "--source", required=True, help="Artifact or local build ID"
     )
     parser.add_argument("--previous-manifest", type=Path)
+    parser.add_argument(
+        "--expected-manifest-json",
+        help="Require the exact output of manifest mode from before upload",
+    )
     args = parser.parse_args()
     if not valid_source(args.source):
         parser.error(
@@ -363,6 +367,8 @@ def main():
         )
     if args.mode == "manifest" and args.previous_manifest:
         parser.error("--previous-manifest requires verify mode")
+    if args.mode == "manifest" and args.expected_manifest_json is not None:
+        parser.error("--expected-manifest-json requires verify mode")
 
     origin = ORIGINS[args.environment]
     try:
@@ -370,6 +376,11 @@ def main():
         if args.mode == "manifest":
             print(json.dumps(current, indent=2))
             return 0
+        if (
+            args.expected_manifest_json is not None
+            and args.expected_manifest_json != json.dumps(current, indent=2)
+        ):
+            raise ValueError("Build differs from the pre-upload manifest")
         previous_source, previous = (
             previous_assets(args.previous_manifest, origin)
             if args.previous_manifest

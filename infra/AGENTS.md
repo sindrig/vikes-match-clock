@@ -58,6 +58,15 @@ step's report before recovery. A separate runner checks the published build,
 browser and API after successful deployment. Neither check confirms every CDN
 edge or whether stadium clients actually refreshed.
 
+The separately authorized [manual production script](../scripts/deploy-prod.sh)
+requires HTTPS curl and a Git checkout. It records the local entry and direct
+asset hashes before upload. After the CloudFront waiter, it checks that the
+local manifest still matches and compares those bytes with the public site
+before requesting any refresh, even with `--skip-checks`. Keep the checkout
+and build directory exclusive to the release. If verification fails, the
+upload may already be live. Inspect the report and public responses before
+recovery; a completed invalidation alone is insufficient.
+
 | Role                    | Assumable By                                      | Purpose                |
 | ----------------------- | ------------------------------------------------- | ---------------------- |
 | `github-master-deploy`  | `sindrig/vikes-match-clock:ref:refs/heads/master` | Production deployments |

@@ -35,6 +35,29 @@ from pathlib import Path
 tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 call = [tool, *args]
+root = Path(__file__).resolve().parents[1]
+if tool == "timeout" and args[:2] == ["--signal=KILL", "90s"]:
+    assert "DEPLOY_TOKEN" not in os.environ
+    os.execvp(args[2], args[2:])
+if tool == "curl":
+    assert "DEPLOY_TOKEN" not in os.environ
+    origin = "https://klukka.irdn.is"
+    assert args[-1].startswith(origin + "/")
+    path = args[-1][len(origin):]
+    with (root / "calls.jsonl").open("a") as journal:
+        print(json.dumps([tool, path]), file=journal)
+    case = (root / "response").read_text()
+    filename = "index.html" if path == "/" else path[1:]
+    body = (root / "fixture repo/clock/build" / filename).read_bytes()
+    mime = "text/javascript" if path.endswith(".js") else "text/html"
+    if case == path:
+        body = b"x" * len(body)
+    if case == "mime":
+        mime = "text/html"
+    headers = f"HTTP/1.1 200 OK\\r\\nContent-Type: {mime}\\r\\n\\r\\n"
+    sys.stdout.buffer.write(headers.encode() + body)
+    sys.exit(28 if case == "timeout" else 0)
+
 with open(os.environ["DEPLOY_CALLS"], "a", encoding="utf-8") as journal:
     print(json.dumps(call), file=journal)
 
@@ -43,6 +66,8 @@ if call == json.loads(os.environ["DEPLOY_FAIL_CALL"]):
 
 if tool == "git" and args[2:] == ["rev-parse", "--abbrev-ref", "HEAD"]:
     print(os.environ["DEPLOY_BRANCH"])
+elif tool == "git" and args[2:] == ["rev-parse", "--verify", "HEAD"]:
+    print("a" * 40)
 elif tool == "terraform" and args[:2] == ["output", "-raw"]:
     outputs = {
         "frontend_bucket": os.environ["DEPLOY_BUCKET"],
@@ -57,7 +82,9 @@ elif tool == "aws":
     elif args[:2] == ["cloudfront", "create-invalidation"]:
         print("FIXTURE-INVALIDATION")
     elif args[:2] == ["cloudfront", "wait"]:
-        pass
+        if (root / "response").read_text() == "mutate":
+            entry = root / "fixture repo/clock/build/index.html"
+            entry.write_bytes(entry.read_bytes() + b" ")
     else:
         sys.exit(43)
 elif tool == "timeout":
@@ -99,10 +126,17 @@ class ManualRootDeployTest(unittest.TestCase):
         stub.write_text(STUB, encoding="utf-8")
         stub.chmod(0o700)
         for name in (
-            "aws", "firebase", "git", "pnpm", "terraform", "timeout", "uuidgen"
+            "aws",
+            "curl",
+            "firebase",
+            "git",
+            "pnpm",
+            "terraform",
+            "timeout",
+            "uuidgen",
         ):
             (self.bin / name).symlink_to(stub.name)
-        for name in ("bash", "dirname"):
+        for name in ("bash", "dirname", "env"):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / "python3").symlink_to(sys.executable)
         self.home = root / "home"
@@ -115,10 +149,12 @@ class ManualRootDeployTest(unittest.TestCase):
         script="deploy-prod.sh",
         branch="master",
         fail_call=None,
+        response="ok",
         staging_bucket=STAGING_BUCKET,
         staging_distribution=STAGING_DISTRIBUTION,
     ):
         self.journal.write_text("", encoding="utf-8")
+        (self.bin.parent / "response").write_text(response, encoding="utf-8")
         result = subprocess.run(
             [str(self.bin / "bash"), f"scripts/{script}", *args],
             cwd=self.repo,
@@ -202,6 +238,7 @@ class ManualRootDeployTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         pull = ["pull", "--ff-only", "origin", "master"]
         self.assertIn(["git", "-C", str(self.repo), *pull], calls)
+        self.assertIn(f'manual/{"a" * 40}/skip-checks=false', result.stdout)
         refresh_writes = [
             [
                 "firebase",
@@ -219,9 +256,36 @@ class ManualRootDeployTest(unittest.TestCase):
             [
                 call
                 for call in calls
-                if call[0] in {"aws", "firebase", "timeout", "uuidgen"}
+                if call[0] in {"aws", "curl", "firebase", "timeout", "uuidgen"}
             ],
-            [*self.production_publication_steps(), ["uuidgen"], *refresh_writes],
+            [
+                *self.production_publication_steps(),
+                ["curl", "/"],
+                ["curl", "/index.html"],
+                ["curl", f"/{ENTRY_ASSET}"],
+                ["uuidgen"],
+                *refresh_writes,
+            ],
+        )
+
+    def test_public_byte_failures_block_manual_refresh(self):
+        for case in ("/", "/index.html", f"/{ENTRY_ASSET}", "mime", "timeout"):
+            with self.subTest(case=case):
+                result, calls = self.run_deploy("--skip-checks", response=case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("no screen refresh requested", result.stderr)
+                self.assertIn('"matched": false', result.stdout)
+                self.assertIn("skip-checks=true", result.stdout)
+                self.assertFalse(
+                    any(c[0] in {"firebase", "uuidgen"} for c in calls)
+                )
+
+    def test_changed_build_after_upload_blocks_manual_refresh(self):
+        result, calls = self.run_deploy(response="mutate")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from the pre-upload manifest", result.stderr)
+        self.assertFalse(
+            any(c[0] in {"curl", "firebase", "uuidgen"} for c in calls)
         )
 
     def test_publication_failure_stops_before_any_refresh(self):
