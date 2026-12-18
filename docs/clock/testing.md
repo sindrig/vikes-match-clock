@@ -414,6 +414,21 @@ Auth SDK callback (`uid` or null). Tests wait for that actual delivery.
 
 If tests fail with unexpected halfStops counts or values, check that test initialization data matches the format expected by `firebaseParsers.ts` and the default constants in `constants.ts`.
 
+### Reading CI retries
+
+In the GitHub Actions run summary, check **Playwright attempts** even on a
+green run. A flaky case recovered on retry. Retry counts include extra
+attempts for cases that still failed. Times are sums of reported test
+durations, not elapsed job time. The separate `emulator-readiness` and
+`full-e2e` phases each run the readiness check.
+
+The summary lists up to 25 retried or unexpected cases per phase. Match
+the file, line and spec ID in that phase's `results.json` inside the
+`playwright-report-<attempt>` artifact for full details. CI attempts the
+upload before summarizing, including on test failure unless cancelled.
+A missing or unreadable phase report fails the summary step; check the
+phase logs and any available HTML, JSON, JUnit or capture files.
+
 ### E2E Asset Test Patterns
 
 The asset E2E tests (`e2e/assets.spec.ts`) use these selectors for the multi-queue UI:

@@ -45,6 +45,7 @@ jobs:
           python -m pip install PyYAML==6.0.3
           python -m unittest discover -s .github/scripts -p test_release_preflight.py -v
           python -m unittest discover -s scripts -p test_firebase_workflows.py -v
+          python -m unittest discover -s scripts -p test_playwright_summary.py -v
           python -m unittest discover -s scripts -p test_release_outcome.py -v
           python -m unittest discover -s scripts -p test_root_upload_policy.py -v
           python -m unittest discover -s scripts -p test_frontend_terraform_plan.py -v
@@ -247,6 +248,12 @@ jobs:
           path: clock/${{ env.PLAYWRIGHT_CI_DIR }}/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Summarize Playwright attempts
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 -IB scripts/playwright_summary.py "clock/$PLAYWRIGHT_CI_DIR" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Print emulator logs on failure
         if: failure()
