@@ -271,6 +271,13 @@ limit each. Setup checks the returned email and UID before seeding grants.
 Failures identify the Auth method, path and available status without logging
 credentials or response bodies.
 
+Queue Database and Storage requests also require explicit emulator selection,
+use literal loopback addresses, refuse redirects and abort after five seconds.
+Before the first case, setup checks each PNG upload receipt and verifies all
+eight seeded names in the venue's Storage listing. An incomplete page fails
+the check. The emulator may omit generation and size from list results, so
+the name comparison alone cannot detect a same-name overwrite.
+
 Playback's eight serial cases now allocate case-owned LocalFixture venues,
 account and a distinct ungranted denial destination, including retries and worker
 restarts. Query input, browser storage, legacy tuple writer, raw reads and negative
