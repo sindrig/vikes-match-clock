@@ -6,17 +6,17 @@ import { minimalPerimeterDisplay } from "../src/lib/venue.fixtures";
 import type { ControllerState, Asset, Player } from "../src/types";
 import { requireEmulatorSelection } from "./fixtures/local-fixture";
 import { queueEmulatorUid } from "./fixtures/queue-auth";
+import {
+  queueData,
+  queueProject as ns,
+  queueVenue as venue,
+} from "./fixtures/queue-data";
 
 test.describe.configure({ mode: "default", timeout: 60000 });
-const ns = "vikes-match-clock-test";
-const venue = "audit243-a";
+const { rest, storageObjects, upload } = queueData();
 const other = "audit243-b";
 const email = "audit243-local@example.test";
 const password = "audit243-emulator-only";
-const owner = {
-  Authorization: "Bearer owner",
-  "Content-Type": "application/json",
-};
 const rules: unknown = JSON.parse(
   readFileSync(resolve(__dirname, "../../firebase-rules.json"), "utf8"),
 );
@@ -64,21 +64,8 @@ const files = {
 let uid: string;
 let storageBefore: unknown;
 let mappingBefore: unknown;
-const errors = new Map<Page, string[]>();
+const errors = new WeakMap<Page, string[]>();
 
-async function rest(
-  method: string,
-  path: string,
-  data?: unknown,
-): Promise<unknown> {
-  const response = await fetch(`http://127.0.0.1:9000/${path}.json?ns=${ns}`, {
-    method,
-    headers: owner,
-    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-  });
-  expect(response.ok, `${method} ${path}: ${response.status}`).toBe(true);
-  return response.json();
-}
 async function controller() {
   return (await rest("GET", `states/${venue}/controller`)) as ControllerState;
 }
@@ -95,20 +82,6 @@ async function audits() {
       }
     >,
   );
-}
-async function storageObjects() {
-  const response = await fetch(
-    `http://127.0.0.1:9199/v0/b/${ns}.appspot.com/o`,
-    { headers: owner },
-  );
-  expect(response.ok).toBe(true);
-  const result = (await response.json()) as {
-    items?: Array<{ name: string; generation: string; size: string }>;
-  };
-  return (result.items ?? [])
-    .filter((item) => item.name.startsWith(`${venue}/`))
-    .map(({ name, generation, size }) => ({ name, generation, size }))
-    .sort((a, b) => a.name.localeCompare(b.name));
 }
 async function eligible(page: Page) {
   await expect
@@ -478,7 +451,7 @@ test.beforeAll(async () => {
   await rest("PUT", ".settings/rules", rules);
   expect(await rest("GET", ".settings/rules")).toEqual(rules);
   uid = await queueEmulatorUid(email, password);
-  for (const path of [
+  const paths = [
     "players/10.png",
     "players/11.png",
     "players/12.png",
@@ -487,18 +460,13 @@ test.beforeAll(async () => {
     "perimeter/left.png",
     "perimeter/right.png",
     "unrelated/keep.png",
-  ]) {
-    const upload = await fetch(
-      `http://127.0.0.1:9199/v0/b/${ns}.appspot.com/o?name=${encodeURIComponent(`${venue}/${path}`)}`,
-      {
-        method: "POST",
-        headers: { Authorization: "Bearer owner", "Content-Type": "image/png" },
-        body: crest,
-      },
-    );
-    expect(upload.ok).toBe(true);
-  }
-  storageBefore = await storageObjects();
+  ];
+  for (const path of paths) await upload(path, crest);
+  const stored = await storageObjects();
+  expect(stored.map(({ name }) => name)).toEqual(
+    expect.arrayContaining(paths.map((path) => `${venue}/${path}`)),
+  );
+  storageBefore = stored;
 });
 test.beforeEach(async () => {
   await rest("PUT", `auth/${uid}`, { [venue]: true, [other]: true });
