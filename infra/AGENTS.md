@@ -77,6 +77,51 @@ Both roles have:
 - S3 read access to terraform state bucket (for `terraform output`)
 - S3/CloudFront permissions for their respective environments (attached by web module)
 
+## Recovering a Clock build without rebuilding
+
+Clock CI requests seven days of `clock-build` retention for pushes to `master`
+and one day for PRs, including staging. Retention starts at upload. Check the
+artifact's actual `expires_at` and availability before relying on it.
+
+1. Select a known-good **push to master** in [Build and deploy](../.github/workflows/build.yml).
+   Confirm the production deploy and published checks succeeded for that
+   revision and artifact. The **Validated Clock build** summary appears before
+   deployment. On reruns, match the artifact ID in the production job rather
+   than assuming the gate attempt produced the archive.
+2. From a clean checkout of that revision, use a new, empty recovery directory
+   outside the repository. Set `RUN_ID`, `REVISION`, `ARTIFACT_ID`, `ZIP_SHA256`
+   and `INVENTORY_SHA256` from the summary and `RECOVERY` to the absolute
+   directory path.
+3. Check the metadata, download the original ZIP by ID, check its digest
+   **before** unpacking, then verify the extracted files. Run from the
+   repository root on Linux with Bash, GitHub CLI, jq and Python 3.12:
+
+   ```bash
+   (
+     set -euo pipefail
+     set -C
+     [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$RECOVERY" == /* ]]
+     [[ "$ZIP_SHA256" =~ ^[0-9a-f]{64}$ && "$INVENTORY_SHA256" =~ ^[0-9a-f]{64}$ ]]
+     test "$(git rev-parse HEAD)" = "${REVISION:?}"
+     export RUN_ID REVISION ARTIFACT_ID ZIP_SHA256
+     resource="repos/sindrig/vikes-match-clock/actions/artifacts/$ARTIFACT_ID"
+     gh api "$resource" | jq -e '
+       (.id | tostring) == env.ARTIFACT_ID and .name == "clock-build" and
+       (.workflow_run.id | tostring) == env.RUN_ID and
+       .workflow_run.head_branch == "master" and .workflow_run.head_sha == env.REVISION and
+       .expired == false and .digest == ("sha256:" + env.ZIP_SHA256)'
+     gh api "$resource/zip" > "$RECOVERY/clock.zip"
+     (cd "$RECOVERY" && printf '%s  clock.zip\n' "$ZIP_SHA256" | sha256sum --check)
+     mkdir "$RECOVERY/build"
+     python3 -I -m zipfile -e "$RECOVERY/clock.zip" "$RECOVERY/build"
+     python3 -B scripts/clock_build_inventory.py --build "$RECOVERY/build" --expect-sha256="$INVENTORY_SHA256"
+   )
+   ```
+
+This recovers the frontend files locally. Publishing a rollback requires
+separate authorization and compatibility checks against the current backend
+and rules. `deploy-prod.sh` rebuilds the frontend.
+
 ## Web Module (`modules/web/`)
 
 Reusable module that creates:
